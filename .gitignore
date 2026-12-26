@@ -1,0 +1,11 @@
+# Compiled binaries (built locally via build.ps1 / install.ps1)
+bin/
+
+# Runtime / temp files
+*.tmp
+*.log
+*.bak
+Thumbs.db
+desktop.ini
+.vs/
+*.user
