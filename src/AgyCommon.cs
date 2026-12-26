@@ -72,6 +72,7 @@ namespace AgyNotifier
         public bool bringToFrontOnNotify { get; set; }
         public bool autoDetectGaming { get; set; }
         public bool manualDoNotDisturb { get; set; }
+        public int itemsPerPage { get; set; }
 
         public AppSettings()
         {
@@ -95,6 +96,7 @@ namespace AgyNotifier
             bringToFrontOnNotify = true;
             autoDetectGaming = true;
             manualDoNotDisturb = false;
+            itemsPerPage = 10;
         }
     }
 
@@ -182,6 +184,7 @@ namespace AgyNotifier
                 if (s.maxHistory < 20 || s.maxHistory > 1000) s.maxHistory = 200;
                 if (s.contextLimitTokens < 50000 || s.contextLimitTokens > 5000000) s.contextLimitTokens = 524288;
                 if (s.openTarget != "app" && s.openTarget != "cli") s.openTarget = "app";
+                if (s.itemsPerPage != 10 && s.itemsPerPage != 20 && s.itemsPerPage != 50) s.itemsPerPage = 10;
                 return s;
             }
             catch

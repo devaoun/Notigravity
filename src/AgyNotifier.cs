@@ -268,7 +268,8 @@ namespace AgyNotifier
         private long _lastTasksLen = -1;
         private long _lastEventsTicks = -1;
         private long _lastEventsLen = -1;
-        private int _visibleLimit = 40;
+        private int _currentPage = 1;
+        private int _totalPages = 1;
         private readonly List<KeyValuePair<TextBlock, long>> _timeLabels = new List<KeyValuePair<TextBlock, long>>();
         private readonly List<KeyValuePair<TextBlock, long>> _taskTimeLabels = new List<KeyValuePair<TextBlock, long>>();
         private static readonly Dictionary<string, Geometry> _geoCache = new Dictionary<string, Geometry>();
@@ -309,6 +310,12 @@ namespace AgyNotifier
         private StackPanel _filterBar;
         private StackPanel _eventList;
         private TextBlock _footerCount;
+        private Button _clearBtn;
+        private StackPanel _pageBar;
+        private Button _prevPageBtn;
+        private Button _nextPageBtn;
+        private TextBlock _pageLabel;
+        private StackPanel _pageSizeBar;
 
         private CheckBox _chkTopMost;
         private CheckBox _chkSound;
@@ -583,20 +590,69 @@ namespace AgyNotifier
                 Background = MediaBrushes.Transparent
             };
             Grid footer = new Grid();
+            footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             _footerCount = new TextBlock
             {
                 Text = "0 รายการ",
-                Foreground = new SolidColorBrush(ColTextMuted),
+                Foreground = BrushOf(ColTextMuted),
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center
             };
             footer.Children.Add(_footerCount);
 
+            // Compact Pagination Bar (center)
+            _pageBar = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            _prevPageBtn = MakeGhostButton("‹");
+            _prevPageBtn.Padding = new Thickness(7, 1.5, 7, 1.5);
+            _prevPageBtn.FontSize = 13;
+            _prevPageBtn.ToolTip = "หน้าก่อนหน้า";
+            _prevPageBtn.Click += delegate
+            {
+                if (_currentPage > 1)
+                {
+                    _currentPage--;
+                    RenderEventList();
+                    if (_eventScrollViewer != null) _eventScrollViewer.ScrollToTop();
+                }
+            };
+            _pageLabel = new TextBlock
+            {
+                Text = "1 / 1",
+                Foreground = BrushOf(ColTextSecondary),
+                FontSize = 10.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 4, 0)
+            };
+            _nextPageBtn = MakeGhostButton("›");
+            _nextPageBtn.Padding = new Thickness(7, 1.5, 7, 1.5);
+            _nextPageBtn.FontSize = 13;
+            _nextPageBtn.ToolTip = "หน้าถัดไป";
+            _nextPageBtn.Click += delegate
+            {
+                if (_currentPage < _totalPages)
+                {
+                    _currentPage++;
+                    RenderEventList();
+                    if (_eventScrollViewer != null) _eventScrollViewer.ScrollToTop();
+                }
+            };
+            _pageBar.Children.Add(_prevPageBtn);
+            _pageBar.Children.Add(_pageLabel);
+            _pageBar.Children.Add(_nextPageBtn);
+            Grid.SetColumn(_pageBar, 1);
+            footer.Children.Add(_pageBar);
+
             StackPanel footBtns = new StackPanel { Orientation = Orientation.Horizontal };
-            Grid.SetColumn(footBtns, 1);
+            Grid.SetColumn(footBtns, 2);
 
             Button markReadBtn = MakeGhostButton("อ่านทั้งหมด");
             markReadBtn.Click += delegate
@@ -604,11 +660,12 @@ namespace AgyNotifier
                 bool changed = false;
                 foreach (NotifyEvent ev in _events)
                 {
-                    if (!ev.read) { ev.read = true; changed = true; }
+                    if (!ev.read && MatchesFilter(ev, _activeFilter)) { ev.read = true; changed = true; }
                 }
                 if (changed)
                 {
                     NotifierPaths.SaveEvents(_events);
+                    _lastEventsTicks = -1;
                     RenderAll();
                 }
             };
@@ -618,14 +675,10 @@ namespace AgyNotifier
             testBtn.Click += OnTestButtonClick;
             footBtns.Children.Add(testBtn);
 
-            Button clearBtn = MakeGhostButton("ล้าง");
-            clearBtn.Click += delegate
-            {
-                _events.Clear();
-                NotifierPaths.ClearEvents();
-                RenderAll();
-            };
-            footBtns.Children.Add(clearBtn);
+            _clearBtn = MakeGhostButton("ล้างทั้งหมด");
+            _clearBtn.ToolTip = "ล้างรายการในกลุ่มที่เลือกอยู่";
+            _clearBtn.Click += delegate { ClearGroup(_activeFilter); };
+            footBtns.Children.Add(_clearBtn);
 
             footer.Children.Add(footBtns);
             footerWrap.Child = footer;
@@ -916,8 +969,66 @@ namespace AgyNotifier
             sp.Children.Add(openRow);
             RenderOpenTargetButtons();
 
+            // Items per page selector
+            Grid pageSizeRow = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+            pageSizeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            pageSizeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            pageSizeRow.Children.Add(new TextBlock
+            {
+                Text = "รายการต่อหน้า",
+                Foreground = BrushOf(ColTextSecondary),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            });
+            _pageSizeBar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            Grid.SetColumn(_pageSizeBar, 1);
+            pageSizeRow.Children.Add(_pageSizeBar);
+            sp.Children.Add(pageSizeRow);
+            RenderPageSizeButtons();
+
             b.Child = sp;
             return b;
+        }
+
+        private void RenderPageSizeButtons()
+        {
+            if (_pageSizeBar == null) return;
+            _pageSizeBar.Children.Clear();
+            int[] sizes = new int[] { 10, 20, 50 };
+            for (int i = 0; i < sizes.Length; i++)
+            {
+                int sz = sizes[i];
+                bool active = _settings.itemsPerPage == sz;
+                Border pill = new Border
+                {
+                    Margin = new Thickness(4, 0, 0, 0),
+                    Padding = new Thickness(8, 2, 8, 2),
+                    CornerRadius = new CornerRadius(5),
+                    Cursor = Cursors.Hand,
+                    Background = BrushOf(active ? ColActivePill : ColSurface),
+                    BorderBrush = BrushOf(active ? ColWindowBorder : ColBorder),
+                    BorderThickness = new Thickness(1)
+                };
+                pill.Child = new TextBlock
+                {
+                    Text = sz.ToString(),
+                    FontSize = 10,
+                    FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = BrushOf(active ? ColTextPrimary : ColTextMuted)
+                };
+                int captured = sz;
+                pill.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs args)
+                {
+                    args.Handled = true;
+                    _settings.itemsPerPage = captured;
+                    _currentPage = 1;
+                    NotifierPaths.SaveSettings(_settings);
+                    RenderPageSizeButtons();
+                    RenderEventList();
+                };
+                _pageSizeBar.Children.Add(pill);
+            }
         }
 
         private void RenderOpenTargetButtons()
@@ -2069,11 +2180,52 @@ namespace AgyNotifier
                 {
                     args.Handled = true;
                     _activeFilter = capturedKey;
+                    _currentPage = 1;
                     RenderFilters();
                     RenderEventList();
                 };
+
+                // Right-click any filter tab to clear just that group!
+                ContextMenu tabMenu = new ContextMenu();
+                string capturedLabel = label;
+                tabMenu.Items.Add(MakeMenuItem("ล้างกลุ่ม \"" + capturedLabel + "\"" + (count > 0 ? " (" + count + ")" : ""), delegate
+                {
+                    ClearGroup(capturedKey);
+                }));
+                pill.ContextMenu = tabMenu;
+
                 _filterBar.Children.Add(pill);
             }
+            UpdateClearButtonLabel();
+        }
+
+        private void UpdateClearButtonLabel()
+        {
+            if (_clearBtn == null) return;
+            if (_activeFilter == "all") _clearBtn.Content = "ล้างทั้งหมด";
+            else if (_activeFilter == "done") _clearBtn.Content = "ล้างเสร็จ";
+            else if (_activeFilter == "ask") _clearBtn.Content = "ล้างถาม";
+            else if (_activeFilter == "error") _clearBtn.Content = "ล้าง Error";
+            else if (_activeFilter == "session") _clearBtn.Content = "ล้างแชท";
+            else _clearBtn.Content = "ล้าง";
+        }
+
+        private void ClearGroup(string filterKey)
+        {
+            if (filterKey == "all")
+            {
+                _events.Clear();
+                NotifierPaths.ClearEvents();
+            }
+            else
+            {
+                int removed = _events.RemoveAll(delegate(NotifyEvent ev) { return MatchesFilter(ev, filterKey); });
+                if (removed <= 0) return;
+                NotifierPaths.SaveEvents(_events);
+            }
+            _lastEventsTicks = -1;
+            _currentPage = 1;
+            RenderAll();
         }
 
         private void RenderEventList()
@@ -2086,6 +2238,30 @@ namespace AgyNotifier
             }
 
             _footerCount.Text = string.Format("{0} รายการ", filtered.Count);
+
+            int pageSize = (_settings.itemsPerPage == 10 || _settings.itemsPerPage == 20 || _settings.itemsPerPage == 50)
+                ? _settings.itemsPerPage
+                : 10;
+            _totalPages = Math.Max(1, (int)Math.Ceiling((double)filtered.Count / pageSize));
+            if (_currentPage > _totalPages) _currentPage = _totalPages;
+            if (_currentPage < 1) _currentPage = 1;
+
+            if (_pageBar != null)
+            {
+                if (_totalPages > 1)
+                {
+                    _pageLabel.Text = string.Format("{0} / {1}", _currentPage, _totalPages);
+                    _prevPageBtn.IsEnabled = _currentPage > 1;
+                    _prevPageBtn.Opacity = _currentPage > 1 ? 1.0 : 0.3;
+                    _nextPageBtn.IsEnabled = _currentPage < _totalPages;
+                    _nextPageBtn.Opacity = _currentPage < _totalPages ? 1.0 : 0.3;
+                    _pageBar.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    _pageBar.Visibility = Visibility.Collapsed;
+                }
+            }
 
             if (filtered.Count == 0)
             {
@@ -2128,23 +2304,11 @@ namespace AgyNotifier
             }
 
             _timeLabels.Clear();
-            int renderCount = Math.Min(filtered.Count, _visibleLimit);
-            for (int i = 0; i < renderCount; i++)
+            int startIdx = (_currentPage - 1) * pageSize;
+            int endIdx = Math.Min(filtered.Count, startIdx + pageSize);
+            for (int i = startIdx; i < endIdx; i++)
             {
                 _eventList.Children.Add(BuildEventCard(filtered[i]));
-            }
-            if (filtered.Count > renderCount)
-            {
-                int remaining = filtered.Count - renderCount;
-                Button moreBtn = MakeGhostButton("แสดงเพิ่ม (+" + remaining.ToString() + " รายการ)");
-                moreBtn.HorizontalAlignment = HorizontalAlignment.Center;
-                moreBtn.Margin = new Thickness(0, 4, 0, 8);
-                moreBtn.Click += delegate
-                {
-                    _visibleLimit += 40;
-                    RenderEventList();
-                };
-                _eventList.Children.Add(moreBtn);
             }
         }
 
