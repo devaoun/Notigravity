@@ -175,13 +175,76 @@ namespace AgyNotifier
             if (data == null) return null;
             try
             {
-                BitmapImage img = new BitmapImage();
-                img.BeginInit();
-                img.CacheOption = BitmapCacheOption.OnLoad;
-                img.StreamSource = new MemoryStream(data);
-                img.EndInit();
-                img.Freeze();
-                return img;
+                // BitmapImage only reads the first ICO frame (16x16), which makes the taskbar icon tiny.
+                // Pick the largest frame via IconBitmapDecoder so WPF gets a full-resolution image.
+                using (MemoryStream icoStream = new MemoryStream(data))
+                {
+                    IconBitmapDecoder decoder = new IconBitmapDecoder(
+                        icoStream,
+                        BitmapCreateOptions.PreservePixelFormat,
+                        BitmapCacheOption.OnLoad);
+
+                    BitmapFrame best = null;
+                    for (int i = 0; i < decoder.Frames.Count; i++)
+                    {
+                        BitmapFrame f = decoder.Frames[i];
+                        if (best == null || f.PixelWidth > best.PixelWidth)
+                            best = f;
+                    }
+                    if (best == null) return null;
+
+                    PngBitmapEncoder encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(best);
+                    using (MemoryStream pngStream = new MemoryStream())
+                    {
+                        encoder.Save(pngStream);
+                        pngStream.Position = 0;
+
+                        BitmapImage img = new BitmapImage();
+                        img.BeginInit();
+                        img.CacheOption = BitmapCacheOption.OnLoad;
+                        img.StreamSource = pngStream;
+                        img.EndInit();
+                        img.Freeze();
+                        return img;
+                    }
+                }
+            }
+            catch { return null; }
+        }
+
+        public static byte[] LoadIcoFrameBytes(int desiredSize)
+        {
+            byte[] data = LoadResourceBytes("notigravity.ico", "notigravity.ico");
+            if (data == null || data.Length < 6) return null;
+            try
+            {
+                int count = BitConverter.ToUInt16(data, 4);
+                int bestOffset = -1;
+                int bestLen = 0;
+                int bestSize = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    int entry = 6 + i * 16;
+                    if (entry + 16 > data.Length) break;
+                    int w = data[entry] == 0 ? 256 : data[entry];
+                    int sz = (int)BitConverter.ToUInt32(data, entry + 8);
+                    int off = (int)BitConverter.ToUInt32(data, entry + 12);
+                    if (off < 0 || sz <= 0 || off + sz > data.Length) continue;
+
+                    if (bestOffset < 0 ||
+                        (w == desiredSize) ||
+                        (bestSize != desiredSize && Math.Abs(w - desiredSize) < Math.Abs(bestSize - desiredSize)))
+                    {
+                        bestOffset = off;
+                        bestLen = sz;
+                        bestSize = w;
+                    }
+                }
+                if (bestOffset < 0) return null;
+                byte[] frame = new byte[bestLen];
+                Buffer.BlockCopy(data, bestOffset, frame, 0, bestLen);
+                return frame;
             }
             catch { return null; }
         }
@@ -292,6 +355,8 @@ namespace AgyNotifier
         private System.Windows.Shapes.Path _pinPath;
         private Button _soundBtn;
         private System.Windows.Shapes.Path _soundPath;
+        private Button _gearBtn;
+        private System.Windows.Shapes.Path _gearPath;
 
         private Border _liveCard;
         private StackPanel _liveHeaderRow;
@@ -340,6 +405,9 @@ namespace AgyNotifier
         private WinForms.ToolStripMenuItem _trayDndItem;
         private Slider _sldOpacity;
         private TextBlock _lblOpacity;
+
+        private IntPtr _hIconBig = IntPtr.Zero;
+        private IntPtr _hIconSmall = IntPtr.Zero;
 
         private Storyboard _pulseStoryboard;
 
@@ -403,6 +471,24 @@ namespace AgyNotifier
 
             Closing += OnWindowClosing;
             LocationChanged += OnWindowLocationChanged;
+            PreviewKeyDown += OnWindowPreviewKeyDown;
+        }
+
+        private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape && _settingsOpen)
+            {
+                SetSettingsOpen(false);
+                e.Handled = true;
+            }
+        }
+
+        private void SetSettingsOpen(bool open)
+        {
+            _settingsOpen = open;
+            if (_settingsDrawer != null)
+                _settingsDrawer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            UpdateHeaderToggles();
         }
 
         private void ScheduleSaveSettings()
@@ -586,13 +672,13 @@ namespace AgyNotifier
             };
             actions.Children.Add(_soundBtn);
 
-            Button gearBtn = MakeIconButton(MakeVectorIcon(GeoGear, ColIcon, 13), "ตั้งค่า");
-            gearBtn.Click += delegate
+            _gearPath = MakeVectorIcon(GeoGear, ColIcon, 13);
+            _gearBtn = MakeIconButton(_gearPath, "ตั้งค่า");
+            _gearBtn.Click += delegate
             {
-                _settingsOpen = !_settingsOpen;
-                _settingsDrawer.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
+                SetSettingsOpen(!_settingsOpen);
             };
-            actions.Children.Add(gearBtn);
+            actions.Children.Add(_gearBtn);
 
             Button miniBtn = MakeIconButton(MakeVectorIcon(GeoMin, ColIcon, 13), "ย่อเป็นแถบเล็ก");
             miniBtn.Click += delegate
@@ -869,22 +955,120 @@ namespace AgyNotifier
             Border b = new Border
             {
                 Background = new SolidColorBrush(ColRecessed),
-                BorderBrush = new SolidColorBrush(ColBorder),
+                BorderBrush = new SolidColorBrush(ColWindowBorder),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(11, 9, 11, 9),
+                Padding = new Thickness(11, 8, 11, 9),
                 Margin = new Thickness(0, 0, 0, 9)
             };
 
-            StackPanel sp = new StackPanel();
-            sp.Children.Add(new TextBlock
+            DockPanel container = new DockPanel { LastChildFill = true };
+
+            // Sticky header row (stays visible even when scrolled down to Update)
+            Grid headerRow = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel titleStack = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            titleStack.Children.Add(new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = BrushOf(ColDone),
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            titleStack.Children.Add(new TextBlock
             {
                 Text = "การตั้งค่า",
                 Foreground = new SolidColorBrush(ColTextPrimary),
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 0, 0, 5)
+                VerticalAlignment = VerticalAlignment.Center
             });
+            Border verBadge = new Border
+            {
+                Background = BrushOf(ColActivePill),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            verBadge.Child = new TextBlock
+            {
+                Text = "v" + NotifierPaths.AppVersion,
+                Foreground = BrushOf(ColTextMuted),
+                FontSize = 9.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            titleStack.Children.Add(verBadge);
+            headerRow.Children.Add(titleStack);
+
+            StackPanel closeContent = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            closeContent.Children.Add(new TextBlock
+            {
+                Text = "ปิด",
+                Foreground = BrushOf(ColTextSecondary),
+                FontSize = 10.5,
+                Margin = new Thickness(0, 0, 4, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            closeContent.Children.Add(MakeVectorIcon(GeoClose, ColTextSecondary, 10));
+
+            Button closeSettingsBtn = new Button
+            {
+                Content = closeContent,
+                Background = BrushOf(ColSurface),
+                BorderBrush = BrushOf(ColBorder),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(7, 2.5, 6, 2.5),
+                Cursor = Cursors.Hand,
+                ToolTip = "ปิดการตั้งค่า (Esc)",
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ControlTemplate closeTpl = new ControlTemplate(typeof(Button));
+            FrameworkElementFactory closeBd = new FrameworkElementFactory(typeof(Border));
+            closeBd.Name = "bd";
+            closeBd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
+            closeBd.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Button.BorderBrushProperty));
+            closeBd.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Button.BorderThicknessProperty));
+            closeBd.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            closeBd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Button.PaddingProperty));
+            FrameworkElementFactory closeCp = new FrameworkElementFactory(typeof(ContentPresenter));
+            closeCp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            closeCp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+            closeBd.AppendChild(closeCp);
+            closeTpl.VisualTree = closeBd;
+            Trigger closeHover = new Trigger { Property = Button.IsMouseOverProperty, Value = true };
+            closeHover.Setters.Add(new Setter(Border.BackgroundProperty, BrushOf(ColActivePill), "bd"));
+            closeHover.Setters.Add(new Setter(Border.BorderBrushProperty, BrushOf(ColWindowBorder), "bd"));
+            closeTpl.Triggers.Add(closeHover);
+            closeSettingsBtn.Template = closeTpl;
+            closeSettingsBtn.Click += delegate { SetSettingsOpen(false); };
+            Grid.SetColumn(closeSettingsBtn, 1);
+            headerRow.Children.Add(closeSettingsBtn);
+
+            DockPanel.SetDock(headerRow, Dock.Top);
+            container.Children.Add(headerRow);
+
+            Border headerSep = new Border
+            {
+                Height = 1,
+                Background = BrushOf(ColDivider),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+            DockPanel.SetDock(headerSep, Dock.Top);
+            container.Children.Add(headerSep);
+
+            StackPanel sp = new StackPanel();
 
             _chkTopMost = MakeSettingCheck("แสดงทับหน้าต่างอื่นเสมอ (Always on Top)", _settings.alwaysOnTop, delegate(bool v)
             {
@@ -1103,7 +1287,8 @@ namespace AgyNotifier
                 Content = sp
             };
             settingsScroll.Resources.Add(typeof(ScrollBar), BuildDarkScrollBarStyle());
-            b.Child = settingsScroll;
+            container.Children.Add(settingsScroll);
+            b.Child = container;
             return b;
         }
 
@@ -1823,6 +2008,12 @@ namespace AgyNotifier
             _pinBtn.Background = _settings.alwaysOnTop ? BrushOf(ColActivePill) : MediaBrushes.Transparent;
             _soundPath.Data = GetGeo(_settings.soundEnabled ? GeoBell : GeoBellOff);
             _soundPath.Stroke = BrushOf(_settings.soundEnabled ? ColIcon : ColTextMuted);
+            if (_gearBtn != null && _gearPath != null)
+            {
+                _gearPath.Stroke = BrushOf(_settingsOpen ? ColTextPrimary : ColIcon);
+                _gearBtn.Background = _settingsOpen ? BrushOf(ColActivePill) : MediaBrushes.Transparent;
+                _gearBtn.ToolTip = _settingsOpen ? "ปิดการตั้งค่า (Esc)" : "ตั้งค่า";
+            }
         }
 
         private void StartWakeListener()
@@ -3552,6 +3743,66 @@ namespace AgyNotifier
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern bool DestroyIcon(IntPtr handle);
 
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CreateIconFromResourceEx(
+            byte[] pbIconBits,
+            uint cbIconBits,
+            bool fIcon,
+            uint dwVersion,
+            int cxDesired,
+            int cyDesired,
+            uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            ApplyCrispWindowIcons();
+        }
+
+        private void ApplyCrispWindowIcons()
+        {
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd == IntPtr.Zero) return;
+
+                // Use crisp high-res frames for taskbar (ICON_BIG) and title/alt-tab (ICON_SMALL)
+                int bigSize = Math.Max(48, GetSystemMetrics(11));     // SM_CXICON
+                int smallSize = Math.Max(32, GetSystemMetrics(49));   // SM_CXSMICON
+
+                byte[] bigBytes = AssetLoader.LoadIcoFrameBytes(bigSize);
+                if (bigBytes != null)
+                {
+                    IntPtr hBig = CreateIconFromResourceEx(bigBytes, (uint)bigBytes.Length, true, 0x00030000, bigSize, bigSize, 0);
+                    if (hBig != IntPtr.Zero)
+                    {
+                        if (_hIconBig != IntPtr.Zero) DestroyIcon(_hIconBig);
+                        _hIconBig = hBig;
+                        SendMessage(hwnd, 0x0080, (IntPtr)1, _hIconBig); // WM_SETICON, ICON_BIG
+                    }
+                }
+
+                byte[] smallBytes = AssetLoader.LoadIcoFrameBytes(smallSize);
+                if (smallBytes != null)
+                {
+                    IntPtr hSmall = CreateIconFromResourceEx(smallBytes, (uint)smallBytes.Length, true, 0x00030000, smallSize, smallSize, 0);
+                    if (hSmall != IntPtr.Zero)
+                    {
+                        if (_hIconSmall != IntPtr.Zero) DestroyIcon(_hIconSmall);
+                        _hIconSmall = hSmall;
+                        SendMessage(hwnd, 0x0080, (IntPtr)0, _hIconSmall); // WM_SETICON, ICON_SMALL
+                    }
+                }
+            }
+            catch { }
+        }
+
         private System.Drawing.Icon CreateTrayIcon(System.Drawing.Color dotColor, bool showDot)
         {
             using (Bitmap bmp = new Bitmap(32, 32))
@@ -3631,6 +3882,8 @@ namespace AgyNotifier
             if (_wakeReg != null) _wakeReg.Unregister(null);
             if (_wakeEvent != null) _wakeEvent.Close();
             if (_markBitmap != null) _markBitmap.Dispose();
+            if (_hIconBig != IntPtr.Zero) { DestroyIcon(_hIconBig); _hIconBig = IntPtr.Zero; }
+            if (_hIconSmall != IntPtr.Zero) { DestroyIcon(_hIconSmall); _hIconSmall = IntPtr.Zero; }
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
