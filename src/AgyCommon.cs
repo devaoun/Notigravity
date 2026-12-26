@@ -73,6 +73,7 @@ namespace AgyNotifier
         public bool autoDetectGaming { get; set; }
         public bool manualDoNotDisturb { get; set; }
         public int itemsPerPage { get; set; }
+        public bool autoCheckUpdates { get; set; }
 
         public AppSettings()
         {
@@ -97,11 +98,14 @@ namespace AgyNotifier
             autoDetectGaming = true;
             manualDoNotDisturb = false;
             itemsPerPage = 10;
+            autoCheckUpdates = true;
         }
     }
 
     public static class NotifierPaths
     {
+        public const string AppVersion = "1.1.0";
+        public const string GitHubRepo = "devaoun/Notigravity";
         public const string FileMutexName = @"Local\AgyNotifierFileMutex";
         public const string WakeEventName = @"Local\AgyNotifierWake";
         public const string RunningMutexName = @"Local\AgyNotifierRunning";

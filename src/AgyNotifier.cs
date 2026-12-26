@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Media;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -316,6 +317,14 @@ namespace AgyNotifier
         private Button _nextPageBtn;
         private TextBlock _pageLabel;
         private StackPanel _pageSizeBar;
+        private Button _updateBadgeBtn;
+        private TextBlock _updateBadgeText;
+        private TextBlock _updateStatusText;
+        private Button _checkUpdateBtn;
+        private bool _updateAvailable = false;
+        private string _updateUrl = "https://github.com/" + NotifierPaths.GitHubRepo + "/releases/latest";
+        private bool _isCheckingUpdate = false;
+        private CheckBox _chkAutoUpdate;
 
         private CheckBox _chkTopMost;
         private CheckBox _chkSound;
@@ -369,6 +378,18 @@ namespace AgyNotifier
             _refreshTimer.Interval = TimeSpan.FromSeconds(5);
             _refreshTimer.Tick += delegate { OnTickRefresh(); };
             _refreshTimer.Start();
+
+            // Non-blocking background update check 8s after launch (if enabled)
+            if (_settings.autoCheckUpdates)
+            {
+                DispatcherTimer startupUpdateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+                startupUpdateTimer.Tick += delegate
+                {
+                    startupUpdateTimer.Stop();
+                    CheckForUpdatesAsync(false);
+                };
+                startupUpdateTimer.Start();
+            }
 
             Closing += OnWindowClosing;
             LocationChanged += OnWindowLocationChanged;
@@ -525,6 +546,45 @@ namespace AgyNotifier
             badgeRow.Children.Add(_statusBadgeText);
             _statusBadgeBorder.Child = badgeRow;
             brandStack.Children.Add(_statusBadgeBorder);
+
+            // Subtle Update Available pill (hidden until a newer version/commit is detected on GitHub)
+            _updateBadgeText = new TextBlock
+            {
+                Text = "อัปเดต",
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = BrushOf(ColWorking),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _updateBadgeBtn = new Button
+            {
+                Content = _updateBadgeText,
+                Margin = new Thickness(6, 0, 0, 0),
+                Padding = new Thickness(7, 2, 7, 2),
+                Background = BrushOf(MediaColor.FromArgb(32, ColWorking.R, ColWorking.G, ColWorking.B)),
+                BorderBrush = BrushOf(MediaColor.FromArgb(140, ColWorking.R, ColWorking.G, ColWorking.B)),
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                ToolTip = "มีเวอร์ชันใหม่บน GitHub — คลิกเพื่ออัปเดต",
+                Visibility = Visibility.Collapsed,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ControlTemplate ubTpl = new ControlTemplate(typeof(Button));
+            FrameworkElementFactory ubBd = new FrameworkElementFactory(typeof(Border));
+            ubBd.Name = "bd";
+            ubBd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
+            ubBd.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Button.BorderBrushProperty));
+            ubBd.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Button.BorderThicknessProperty));
+            ubBd.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
+            ubBd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Button.PaddingProperty));
+            FrameworkElementFactory ubCp = new FrameworkElementFactory(typeof(ContentPresenter));
+            ubCp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            ubCp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+            ubBd.AppendChild(ubCp);
+            ubTpl.VisualTree = ubBd;
+            _updateBadgeBtn.Template = ubTpl;
+            _updateBadgeBtn.Click += delegate { RunUpdate(); };
+            brandStack.Children.Add(_updateBadgeBtn);
 
             header.Children.Add(brandStack);
 
@@ -987,8 +1047,235 @@ namespace AgyNotifier
             sp.Children.Add(pageSizeRow);
             RenderPageSizeButtons();
 
+            _chkAutoUpdate = MakeSettingCheck("เช็กอัปเดตจาก GitHub อัตโนมัติตอนเปิด", _settings.autoCheckUpdates, delegate(bool v)
+            {
+                _settings.autoCheckUpdates = v;
+                NotifierPaths.SaveSettings(_settings);
+            });
+            _chkAutoUpdate.Margin = new Thickness(0, 6, 0, 2);
+            sp.Children.Add(_chkAutoUpdate);
+
+            // Version + Check/Run Update row
+            Grid updRow = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+            updRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            updRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _updateStatusText = new TextBlock
+            {
+                Text = "Notigravity v" + NotifierPaths.AppVersion,
+                Foreground = BrushOf(ColTextMuted),
+                FontSize = 10.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            updRow.Children.Add(_updateStatusText);
+
+            _checkUpdateBtn = MakeGhostButton("เช็กอัปเดต");
+            _checkUpdateBtn.FontSize = 10.5;
+            _checkUpdateBtn.Padding = new Thickness(7, 2, 7, 2);
+            _checkUpdateBtn.Click += delegate
+            {
+                if (_updateAvailable) RunUpdate();
+                else CheckForUpdatesAsync(true);
+            };
+            Grid.SetColumn(_checkUpdateBtn, 1);
+            updRow.Children.Add(_checkUpdateBtn);
+            sp.Children.Add(updRow);
+
             b.Child = sp;
             return b;
+        }
+
+        private void CheckForUpdatesAsync(bool manual)
+        {
+            if (_isCheckingUpdate) return;
+            _isCheckingUpdate = true;
+            if (manual && _updateStatusText != null)
+            {
+                _updateStatusText.Text = "กำลังเช็กอัปเดต...";
+                _updateStatusText.Foreground = BrushOf(ColTextSecondary);
+            }
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool found = false;
+                string label = "";
+                string targetUrl = "https://github.com/" + NotifierPaths.GitHubRepo;
+                string errorMsg = "";
+
+                try
+                {
+                    // Enable TLS 1.2 for GitHub API on .NET Framework 4.x
+                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+
+                    // 1. Check latest GitHub Release tag first
+                    string relJson = FetchGitHubJson("https://api.github.com/repos/" + NotifierPaths.GitHubRepo + "/releases/latest");
+                    if (!string.IsNullOrEmpty(relJson))
+                    {
+                        var ser = NotifierPaths.CreateSerializer();
+                        var obj = ser.Deserialize<Dictionary<string, object>>(relJson);
+                        if (obj != null)
+                        {
+                            object tagObj, urlObj;
+                            string tag = obj.TryGetValue("tag_name", out tagObj) && tagObj != null ? tagObj.ToString().Trim() : "";
+                            string html = obj.TryGetValue("html_url", out urlObj) && urlObj != null ? urlObj.ToString().Trim() : "";
+                            if (!string.IsNullOrEmpty(html)) targetUrl = html;
+                            if (!string.IsNullOrEmpty(tag) && IsNewerVersion(tag, NotifierPaths.AppVersion))
+                            {
+                                found = true;
+                                label = tag.StartsWith("v") ? tag : "v" + tag;
+                            }
+                        }
+                    }
+
+                    // 2. If no newer Release tag, compare latest GitHub main commit SHA against local .git (for git-cloned installs!)
+                    if (!found)
+                    {
+                        string localSha = ReadLocalGitHeadSha();
+                        if (!string.IsNullOrEmpty(localSha))
+                        {
+                            string commitJson = FetchGitHubJson("https://api.github.com/repos/" + NotifierPaths.GitHubRepo + "/commits/main");
+                            if (!string.IsNullOrEmpty(commitJson))
+                            {
+                                var ser = NotifierPaths.CreateSerializer();
+                                var cObj = ser.Deserialize<Dictionary<string, object>>(commitJson);
+                                object shaObj;
+                                string remoteSha = cObj != null && cObj.TryGetValue("sha", out shaObj) && shaObj != null ? shaObj.ToString().Trim() : "";
+                                if (!string.IsNullOrEmpty(remoteSha) &&
+                                    !remoteSha.StartsWith(localSha, StringComparison.OrdinalIgnoreCase) &&
+                                    !localSha.StartsWith(remoteSha, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    found = true;
+                                    label = remoteSha.Length >= 7 ? remoteSha.Substring(0, 7) : remoteSha;
+                                    targetUrl = "https://github.com/" + NotifierPaths.GitHubRepo + "/commits/main";
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    errorMsg = ex.Message;
+                }
+
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    _isCheckingUpdate = false;
+                    if (found)
+                    {
+                        _updateAvailable = true;
+                        _updateUrl = targetUrl;
+                        if (_updateBadgeText != null) _updateBadgeText.Text = "อัปเดต " + label;
+                        if (_updateBadgeBtn != null) _updateBadgeBtn.Visibility = Visibility.Visible;
+                        if (_updateStatusText != null)
+                        {
+                            _updateStatusText.Text = "มีอัปเดตใหม่ (" + label + ")";
+                            _updateStatusText.Foreground = BrushOf(ColWorking);
+                        }
+                        if (_checkUpdateBtn != null) _checkUpdateBtn.Content = "อัปเดตเลย";
+                    }
+                    else if (manual)
+                    {
+                        if (_updateStatusText != null)
+                        {
+                            _updateStatusText.Text = string.IsNullOrEmpty(errorMsg)
+                                ? "เป็นเวอร์ชันล่าสุดแล้ว (v" + NotifierPaths.AppVersion + ")"
+                                : "เช็กอัปเดตไม่ได้ (ตรวจสอบเน็ต)";
+                            _updateStatusText.Foreground = BrushOf(string.IsNullOrEmpty(errorMsg) ? ColDone : ColAsk);
+                        }
+                    }
+                }));
+            });
+        }
+
+        private static string FetchGitHubJson(string url)
+        {
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.UserAgent = "Notigravity/" + NotifierPaths.AppVersion;
+                req.Accept = "application/vnd.github+json";
+                req.Timeout = 4000;
+                req.ReadWriteTimeout = 4000;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream s = resp.GetResponseStream())
+                using (StreamReader sr = new StreamReader(s, new System.Text.UTF8Encoding(false)))
+                {
+                    return sr.ReadToEnd();
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse hr = wex.Response as HttpWebResponse;
+                if (hr != null && hr.StatusCode == HttpStatusCode.NotFound) return "";
+                throw;
+            }
+        }
+
+        private static string ReadLocalGitHeadSha()
+        {
+            try
+            {
+                string root = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
+                string headPath = System.IO.Path.Combine(root, ".git", "HEAD");
+                if (!File.Exists(headPath)) return "";
+                string head = File.ReadAllText(headPath).Trim();
+                if (head.StartsWith("ref:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string rel = head.Substring(4).Trim().Replace('/', '\\');
+                    string refPath = System.IO.Path.Combine(root, ".git", rel);
+                    if (File.Exists(refPath)) return File.ReadAllText(refPath).Trim();
+                    return "";
+                }
+                return head;
+            }
+            catch { return ""; }
+        }
+
+        private static bool IsNewerVersion(string remoteTag, string currentVersion)
+        {
+            try
+            {
+                string rClean = remoteTag.TrimStart('v', 'V').Split('-')[0];
+                string cClean = currentVersion.TrimStart('v', 'V').Split('-')[0];
+                Version rv = new Version(rClean);
+                Version cv = new Version(cClean);
+                return rv.CompareTo(cv) > 0;
+            }
+            catch { return false; }
+        }
+
+        private void RunUpdate()
+        {
+            try
+            {
+                string root = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
+                string updateScript = System.IO.Path.Combine(root, "update.ps1");
+                string gitDir = System.IO.Path.Combine(root, ".git");
+                if (File.Exists(updateScript) && Directory.Exists(gitDir))
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "powershell.exe",
+                        Arguments = "-ExecutionPolicy Bypass -File \"" + updateScript + "\"",
+                        WorkingDirectory = root,
+                        UseShellExecute = true
+                    });
+                    ShowToast("กำลังอัปเดตและรีสตาร์ท Notigravity...");
+                }
+                else
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = _updateUrl,
+                        UseShellExecute = true
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                NotifierPaths.LogError("RunUpdate", ex);
+                ShowToast("เปิดหน้าอัปเดตไม่สำเร็จ");
+            }
         }
 
         private void RenderPageSizeButtons()

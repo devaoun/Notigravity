@@ -41,9 +41,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ## อัปเดตเวอร์ชัน / ถอนการติดตั้ง
 
+- **ในแอป**: Notigravity จะเช็กอัปเดตจาก GitHub ให้อัตโนมัติตอนเปิด (เปิด/ปิดได้ในเมนู `⚙` → `เช็กอัปเดตจาก GitHub อัตโนมัติตอนเปิด`) ถ้ามีเวอร์ชันหรือ commit ใหม่ จะขึ้นป้าย **`อัปเดต ...`** บนหัวหน้าต่างให้กดอัปเดตได้เลย
+- **อัปเดตแบบคลิกเดียว**: ดับเบิลคลิก `update.bat` หรือรัน:
+
 ```powershell
-# อัปเดตหลัง git pull
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+# อัปเดต (git pull + build + รีสตาร์ทอัตโนมัติ)
+powershell -ExecutionPolicy Bypass -File .\update.ps1
 
 # ถอนการติดตั้ง (ลบ Hook และ Startup entry)
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
