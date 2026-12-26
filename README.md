@@ -56,3 +56,8 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 - ดับเบิลคลิก `start-widget.bat` หรือเปิด `bin\AgyNotifier.exe`
 - เปิด **"เปิดโปรแกรมพร้อม Windows"** ได้ในเมนู `⚙` (ตั้งค่า)
 - ที่เก็บประวัติและค่าตั้งของผู้ใช้: `%USERPROFILE%\.gemini\antigravity\notifier\`
+
+## ความต้องการระบบ
+- Windows 10 หรือ Windows 11 (.NET Framework 4.x และ `csc.exe` มากับระบบอยู่แล้ว)
+- Google Antigravity
+- Git (สำหรับติดตั้งผ่าน `git clone` และอัปเดตผ่าน `update.bat`)
