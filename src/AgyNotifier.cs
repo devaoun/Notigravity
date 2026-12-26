@@ -648,12 +648,10 @@ namespace AgyNotifier
             StackPanel liveContainer = new StackPanel();
 
             Grid liveSectionHead = new Grid { Margin = new Thickness(2, 0, 2, 5) };
-            liveSectionHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            liveSectionHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             _liveHeaderRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _liveHeaderLabel = new TextBlock
             {
-                Text = "งานที่กำลังติดตาม",
+                Text = "งานที่กำลังทำ",
                 Foreground = BrushOf(ColTextMuted),
                 FontSize = 10.5,
                 FontWeight = FontWeights.SemiBold,
@@ -661,18 +659,6 @@ namespace AgyNotifier
             };
             _liveHeaderRow.Children.Add(_liveHeaderLabel);
             liveSectionHead.Children.Add(_liveHeaderRow);
-
-            Button clearDoneBtn = MakeGhostButton("ล้างงานที่เสร็จ");
-            clearDoneBtn.FontSize = 10;
-            clearDoneBtn.Padding = new Thickness(6, 1.5, 6, 1.5);
-            clearDoneBtn.Click += delegate
-            {
-                NotifierPaths.ClearFinishedTasks();
-                _lastTasksTicks = -1;
-                ReloadData(false, true);
-            };
-            Grid.SetColumn(clearDoneBtn, 1);
-            liveSectionHead.Children.Add(clearDoneBtn);
             liveContainer.Children.Add(liveSectionHead);
 
             ScrollViewer liveScroll = new ScrollViewer
@@ -1490,8 +1476,9 @@ namespace AgyNotifier
             if (tasksDirty) _tasks = NotifierPaths.LoadTasks();
             if (eventsDirty) _events = NotifierPaths.LoadEvents();
 
-            // Fallback: if tasks.json doesn't exist yet, display latest state.json as single card
-            if (_tasks.Count == 0 && _state != null && !string.IsNullOrEmpty(_state.conversationId))
+            // Fallback: only add state.json if it is actively working or waiting
+            if (_tasks.Count == 0 && _state != null && !string.IsNullOrEmpty(_state.conversationId) &&
+                (_state.status == "working" || _state.status == "waiting"))
             {
                 _tasks.Add(_state);
             }
@@ -1736,9 +1723,19 @@ namespace AgyNotifier
 
         private void RenderLiveState()
         {
-            // Sort tasks by urgency priority, then newest update first
-            List<LiveState> sorted = new List<LiveState>(_tasks);
-            sorted.Sort(delegate(LiveState a, LiveState b)
+            // Keep ONLY actively running (working) or waiting (needs answer) tasks in the top list!
+            List<LiveState> active = new List<LiveState>();
+            int waitingCount = 0;
+            int workingCount = 0;
+            for (int i = 0; i < _tasks.Count; i++)
+            {
+                LiveState t = _tasks[i];
+                if (t == null) continue;
+                if (t.status == "waiting") { active.Add(t); waitingCount++; }
+                else if (t.status == "working") { active.Add(t); workingCount++; }
+            }
+
+            active.Sort(delegate(LiveState a, LiveState b)
             {
                 int pa = TaskPriority(a);
                 int pb = TaskPriority(b);
@@ -1746,17 +1743,7 @@ namespace AgyNotifier
                 return b.updatedAtMs.CompareTo(a.updatedAtMs);
             });
 
-            // Aggregate status across ALL active tasks for header badge, mini pill, and outer border!
-            int waitingCount = 0;
-            int workingCount = 0;
-            int errorCount = 0;
-            for (int i = 0; i < sorted.Count; i++)
-            {
-                if (sorted[i].status == "waiting") waitingCount++;
-                else if (sorted[i].status == "working") workingCount++;
-                else if (sorted[i].status == "error") errorCount++;
-            }
-
+            // Aggregate status across active tasks, falling back to latest state.json when idle
             string st = "idle";
             string badge = "พร้อมทำงาน";
             if (waitingCount > 0)
@@ -1771,18 +1758,12 @@ namespace AgyNotifier
                 st = "working";
                 badge = workingCount > 1 ? string.Format("กำลังทำงาน {0}", workingCount) : "กำลังทำงาน";
             }
-            else if (sorted.Count > 0)
-            {
-                st = string.IsNullOrEmpty(sorted[0].status) ? "idle" : sorted[0].status;
-                badge = LabelForStatus(st);
-            }
             else
             {
                 st = string.IsNullOrEmpty(_state.status) ? "idle" : _state.status;
                 badge = LabelForStatus(st);
             }
 
-            // Override _state.status display key for tray icon color consistency
             MediaColor col = ColorForStatus(st);
             _statusDot.Fill = BrushOf(col);
             _miniDot.Fill = BrushOf(col);
@@ -1815,40 +1796,23 @@ namespace AgyNotifier
                 _statusDot.Opacity = 1.0;
             }
 
-            // Render multi-task live list
+            // Render active-only top list; hide completely when nothing is running so history gets full space!
             _taskTimeLabels.Clear();
             _liveTasksList.Children.Clear();
 
-            int activeTotal = waitingCount + workingCount;
-            if (sorted.Count == 0)
+            if (active.Count == 0)
             {
-                _liveHeaderLabel.Text = "งานที่กำลังติดตาม";
-                Border idleCard = new Border
-                {
-                    Background = BrushOf(ColSurface),
-                    BorderBrush = BrushOf(ColBorder),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(9),
-                    Padding = new Thickness(12, 10, 12, 10)
-                };
-                idleCard.Child = new TextBlock
-                {
-                    Text = "พร้อมทำงาน · รอเหตุการณ์จาก Antigravity...",
-                    Foreground = BrushOf(ColTextSecondary),
-                    FontSize = 12
-                };
-                _liveTasksList.Children.Add(idleCard);
+                _liveCard.Visibility = Visibility.Collapsed;
                 return;
             }
 
-            _liveHeaderLabel.Text = activeTotal > 0
-                ? string.Format("งานที่กำลังทำ ({0}) · ทั้งหมด {1}", activeTotal, sorted.Count)
-                : string.Format("งานล่าสุด ({0})", sorted.Count);
+            _liveCard.Visibility = Visibility.Visible;
+            _liveHeaderLabel.Text = string.Format("งานที่กำลังทำ ({0})", active.Count);
 
-            bool compact = sorted.Count > 1;
-            for (int i = 0; i < sorted.Count; i++)
+            bool compact = active.Count > 1;
+            for (int i = 0; i < active.Count; i++)
             {
-                _liveTasksList.Children.Add(BuildLiveTaskCard(sorted[i], compact));
+                _liveTasksList.Children.Add(BuildLiveTaskCard(active[i], compact));
             }
         }
 

@@ -303,22 +303,25 @@ namespace AgyNotifier
         {
             List<LiveState> list = LoadTasksUnlocked();
             long now = NowMs();
-            long staleMs = 45L * 60L * 1000L; // prune finished/idle tasks older than 45 min
 
             list.RemoveAll(delegate(LiveState t)
             {
                 if (t == null || string.IsNullOrEmpty(t.conversationId)) return true;
                 if (t.conversationId == state.conversationId) return true;
+                // Only keep active (working / waiting) tasks in tasks.json
                 bool active = t.status == "working" || t.status == "waiting";
-                if (!active && (now - t.updatedAtMs) > staleMs) return true;
-                // Also auto-expire stuck "working" tasks after 3 hours
-                if (active && (now - t.updatedAtMs) > (3L * 60L * 60L * 1000L)) return true;
+                if (!active) return true;
+                // Auto-expire stuck "working" tasks after 3 hours
+                if ((now - t.updatedAtMs) > (3L * 60L * 60L * 1000L)) return true;
                 return false;
             });
 
-            list.Add(state);
+            // Finished / error / canceled / idle tasks move straight down to history (events.jsonl)
+            if (state.status == "working" || state.status == "waiting")
+            {
+                list.Add(state);
+            }
 
-            // Sort newest first before capping at 12
             list.Sort(delegate(LiveState a, LiveState b) { return b.updatedAtMs.CompareTo(a.updatedAtMs); });
             if (list.Count > 12) list.RemoveRange(12, list.Count - 12);
             SaveTasksUnlocked(list);
