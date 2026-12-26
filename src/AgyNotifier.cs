@@ -317,7 +317,7 @@ namespace AgyNotifier
         private Button _nextPageBtn;
         private TextBlock _pageLabel;
         private StackPanel _pageSizeBar;
-        private Button _updateBadgeBtn;
+        private Border _updateBanner;
         private TextBlock _updateBadgeText;
         private TextBlock _updateStatusText;
         private Button _checkUpdateBtn;
@@ -557,45 +557,6 @@ namespace AgyNotifier
             _statusBadgeBorder.Child = badgeRow;
             brandStack.Children.Add(_statusBadgeBorder);
 
-            // Subtle Update Available pill (hidden until a newer version/commit is detected on GitHub)
-            _updateBadgeText = new TextBlock
-            {
-                Text = "อัปเดต",
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = BrushOf(ColWorking),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            _updateBadgeBtn = new Button
-            {
-                Content = _updateBadgeText,
-                Margin = new Thickness(6, 0, 0, 0),
-                Padding = new Thickness(7, 2, 7, 2),
-                Background = BrushOf(MediaColor.FromArgb(32, ColWorking.R, ColWorking.G, ColWorking.B)),
-                BorderBrush = BrushOf(MediaColor.FromArgb(140, ColWorking.R, ColWorking.G, ColWorking.B)),
-                BorderThickness = new Thickness(1),
-                Cursor = Cursors.Hand,
-                ToolTip = "มีเวอร์ชันใหม่บน GitHub — คลิกเพื่ออัปเดต",
-                Visibility = Visibility.Collapsed,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            ControlTemplate ubTpl = new ControlTemplate(typeof(Button));
-            FrameworkElementFactory ubBd = new FrameworkElementFactory(typeof(Border));
-            ubBd.Name = "bd";
-            ubBd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
-            ubBd.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Button.BorderBrushProperty));
-            ubBd.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Button.BorderThicknessProperty));
-            ubBd.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
-            ubBd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Button.PaddingProperty));
-            FrameworkElementFactory ubCp = new FrameworkElementFactory(typeof(ContentPresenter));
-            ubCp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-            ubCp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            ubBd.AppendChild(ubCp);
-            ubTpl.VisualTree = ubBd;
-            _updateBadgeBtn.Template = ubTpl;
-            _updateBadgeBtn.Click += delegate { RunUpdate(); };
-            brandStack.Children.Add(_updateBadgeBtn);
-
             header.Children.Add(brandStack);
 
             // Monochrome vector action buttons
@@ -650,6 +611,48 @@ namespace AgyNotifier
             headerWrap.Child = header;
             DockPanel.SetDock(headerWrap, Dock.Top);
             dock.Children.Add(headerWrap);
+
+            // Full-width Update Banner right below header (never clips even at min 380px width!)
+            _updateBanner = new Border
+            {
+                Padding = new Thickness(14, 7, 12, 7),
+                Background = BrushOf(MediaColor.FromArgb(26, ColWorking.R, ColWorking.G, ColWorking.B)),
+                BorderBrush = BrushOf(MediaColor.FromArgb(80, ColWorking.R, ColWorking.G, ColWorking.B)),
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Visibility = Visibility.Collapsed
+            };
+            Grid updBannerGrid = new Grid();
+            updBannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            updBannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            StackPanel updLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            updLeft.Children.Add(new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = BrushOf(ColWorking),
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            _updateBadgeText = new TextBlock
+            {
+                Text = "มีเวอร์ชันใหม่พร้อมอัปเดต",
+                Foreground = BrushOf(ColTextPrimary),
+                FontSize = 11.5,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            updLeft.Children.Add(_updateBadgeText);
+            updBannerGrid.Children.Add(updLeft);
+
+            Button updNowBtn = MakeOpenChatButton("อัปเดตเลย", "ดาวน์โหลดและติดตั้งเวอร์ชันใหม่");
+            updNowBtn.Margin = new Thickness(8, 0, 0, 0);
+            updNowBtn.Click += delegate { RunUpdate(); };
+            Grid.SetColumn(updNowBtn, 1);
+            updBannerGrid.Children.Add(updNowBtn);
+            _updateBanner.Child = updBannerGrid;
+            DockPanel.SetDock(_updateBanner, Dock.Top);
+            dock.Children.Add(_updateBanner);
 
             // --- Footer Bar (Antigravity hairline chrome) ---
             Border footerWrap = new Border
@@ -1090,7 +1093,17 @@ namespace AgyNotifier
             updRow.Children.Add(_checkUpdateBtn);
             sp.Children.Add(updRow);
 
-            b.Child = sp;
+            // Wrap settings inside a dark ScrollViewer so every option (incl. Update) stays reachable at min window height!
+            ScrollViewer settingsScroll = new ScrollViewer
+            {
+                MaxHeight = 250,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Padding = new Thickness(0, 0, 4, 0),
+                Content = sp
+            };
+            settingsScroll.Resources.Add(typeof(ScrollBar), BuildDarkScrollBarStyle());
+            b.Child = settingsScroll;
             return b;
         }
 
@@ -1173,8 +1186,8 @@ namespace AgyNotifier
                     {
                         _updateAvailable = true;
                         _updateUrl = targetUrl;
-                        if (_updateBadgeText != null) _updateBadgeText.Text = "อัปเดต " + label;
-                        if (_updateBadgeBtn != null) _updateBadgeBtn.Visibility = Visibility.Visible;
+                        if (_updateBadgeText != null) _updateBadgeText.Text = "มีอัปเดตใหม่ (" + label + ")";
+                        if (_updateBanner != null) _updateBanner.Visibility = Visibility.Visible;
                         if (_updateStatusText != null)
                         {
                             _updateStatusText.Text = "มีอัปเดตใหม่ (" + label + ")";
