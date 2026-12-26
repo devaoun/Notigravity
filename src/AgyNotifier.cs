@@ -289,6 +289,8 @@ namespace AgyNotifier
         private const string GeoBellOff = "M2.5,2.5 L13.5,13.5 M6.2,3.1 C6.7,2.4 7.3,2 8,2 C10.2,2 11.8,3.6 11.8,5.8 L11.8,8.5 M4.3,6.4 L4.2,9.2 L3,11.2 L10.8,11.2 M6.6,12.2 C6.8,13.1 7.3,13.6 8,13.6 C8.7,13.6 9.2,13.1 9.4,12.2";
         private const string GeoGear = "M8,5.8 A2.2,2.2 0 1 0 8,10.2 A2.2,2.2 0 1 0 8,5.8 Z M6.8,2 L9.2,2 L9.5,3.6 C9.9,3.8 10.3,4 10.7,4.3 L12.2,3.7 L13.4,5.8 L12.1,6.9 C12.2,7.3 12.2,7.6 12.2,8 C12.2,8.4 12.2,8.7 12.1,9.1 L13.4,10.2 L12.2,12.3 L10.7,11.7 C10.3,12 9.9,12.2 9.5,12.4 L9.2,14 L6.8,14 L6.5,12.4 C6.1,12.2 5.7,12 5.3,11.7 L3.8,12.3 L2.6,10.2 L3.9,9.1 C3.8,8.7 3.8,8.4 3.8,8 C3.8,7.6 3.8,7.3 3.9,6.9 L2.6,5.8 L3.8,3.7 L5.3,4.3 C5.7,4 6.1,3.8 6.5,3.6 Z";
         private const string GeoMin = "M3.5,8 L12.5,8";
+        private const string GeoMaximize = "M3.5,3.5 L12.5,3.5 L12.5,12.5 L3.5,12.5 Z";
+        private const string GeoRestore = "M5.5,5.5 L12.5,5.5 L12.5,12.5 L5.5,12.5 Z M3.5,10.5 L3.5,3.5 L10.5,3.5";
         private const string GeoClose = "M4,4 L12,12 M12,4 L4,12";
         private const string GeoExpand = "M9.5,3 L13,3 L13,6.5 M13,3 L8.8,7.2 M6.5,13 L3,13 L3,9.5 M3,13 L7.2,8.8";
         private const string GeoCheck = "M3.2,8.3 L6.4,11.5 L12.8,4.8";
@@ -357,6 +359,14 @@ namespace AgyNotifier
         private System.Windows.Shapes.Path _soundPath;
         private Button _gearBtn;
         private System.Windows.Shapes.Path _gearPath;
+        private Button _maxBtn;
+        private System.Windows.Shapes.Path _maxPath;
+        private Border _headerWrap;
+        private bool _isMaximized = false;
+        private double _restoreLeft;
+        private double _restoreTop;
+        private double _restoreWidth;
+        private double _restoreHeight;
 
         private Border _liveCard;
         private StackPanel _liveHeaderRow;
@@ -569,15 +579,16 @@ namespace AgyNotifier
             dock.LastChildFill = true;
 
             // --- Header Bar (Antigravity hairline chrome) ---
-            Border headerWrap = new Border
+            _headerWrap = new Border
             {
-                Padding = new Thickness(16, 12, 12, 12),
+                Padding = new Thickness(14, 12, 10, 12),
                 BorderBrush = new SolidColorBrush(ColDivider),
                 BorderThickness = new Thickness(0, 0, 0, 1),
                 Background = MediaBrushes.Transparent,
                 Cursor = Cursors.SizeAll
             };
-            headerWrap.MouseLeftButtonDown += OnDragStart;
+            _headerWrap.MouseLeftButtonDown += OnDragStart;
+            Border headerWrap = _headerWrap;
 
             Grid header = new Grid();
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -591,9 +602,9 @@ namespace AgyNotifier
                 System.Windows.Controls.Image logoImg = new System.Windows.Controls.Image
                 {
                     Source = _markWpf,
-                    Width = 20,
-                    Height = 20,
-                    Margin = new Thickness(0, 0, 9, 0),
+                    Width = 18,
+                    Height = 18,
+                    Margin = new Thickness(0, 0, 7, 0),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 RenderOptions.SetBitmapScalingMode(logoImg, BitmapScalingMode.HighQuality);
@@ -613,7 +624,7 @@ namespace AgyNotifier
             // Subtle neutral status pill with tiny semantic dot
             _statusBadgeBorder = new Border
             {
-                Margin = new Thickness(9, 0, 0, 0),
+                Margin = new Thickness(7, 0, 0, 0),
                 Padding = new Thickness(7, 2.5, 8, 2.5),
                 CornerRadius = new CornerRadius(10),
                 Background = BrushOf(ColSurface),
@@ -683,11 +694,24 @@ namespace AgyNotifier
             Button miniBtn = MakeIconButton(MakeVectorIcon(GeoMin, ColIcon, 13), "ย่อเป็นแถบเล็ก");
             miniBtn.Click += delegate
             {
+                if (_isMaximized)
+                {
+                    SetMaximized(false);
+                    UpdateLayout();
+                }
                 _settings.collapsed = true;
                 NotifierPaths.SaveSettings(_settings);
                 TransitionMode(true);
             };
             actions.Children.Add(miniBtn);
+
+            _maxPath = MakeVectorIcon(GeoMaximize, ColIcon, 11.5);
+            _maxBtn = MakeIconButton(_maxPath, "เปิดเต็มจอ");
+            _maxBtn.Click += delegate
+            {
+                SetMaximized(!_isMaximized);
+            };
+            actions.Children.Add(_maxBtn);
 
             Button closeBtn = MakeIconButton(MakeVectorIcon(GeoClose, ColIcon, 12.5), "ซ่อนไปที่ System Tray");
             closeBtn.Click += delegate { HideToTray(); };
@@ -1712,10 +1736,91 @@ namespace AgyNotifier
             _miniPill.Child = row;
         }
 
+        private Rect GetCurrentMonitorWorkArea()
+        {
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    WinForms.Screen scr = WinForms.Screen.FromHandle(hwnd);
+                    System.Drawing.Rectangle wa = scr.WorkingArea;
+                    PresentationSource src = PresentationSource.FromVisual(this);
+                    if (src != null && src.CompositionTarget != null)
+                    {
+                        System.Windows.Media.Matrix m = src.CompositionTarget.TransformFromDevice;
+                        System.Windows.Point tl = m.Transform(new System.Windows.Point(wa.Left, wa.Top));
+                        System.Windows.Point br = m.Transform(new System.Windows.Point(wa.Right, wa.Bottom));
+                        return new Rect(tl, br);
+                    }
+                    return new Rect(wa.Left, wa.Top, wa.Width, wa.Height);
+                }
+            }
+            catch { }
+            return SystemParameters.WorkArea;
+        }
+
+        private void SetMaximized(bool maximize)
+        {
+            if (maximize == _isMaximized) return;
+
+            if (maximize)
+            {
+                if (_settings.collapsed)
+                {
+                    _settings.collapsed = false;
+                    NotifierPaths.SaveSettings(_settings);
+                    ApplyMode();
+                }
+
+                _restoreLeft = Left;
+                _restoreTop = Top;
+                _restoreWidth = _expandedPanel.Width > 0 ? _expandedPanel.Width : _settings.windowWidth;
+                _restoreHeight = _expandedPanel.Height > 0 ? _expandedPanel.Height : _settings.windowHeight;
+                _isMaximized = true;
+
+                Rect work = GetCurrentMonitorWorkArea();
+                _hostGrid.Margin = new Thickness(0);
+                _shadowLayer.Visibility = Visibility.Collapsed;
+                _rootBorder.CornerRadius = new CornerRadius(0);
+                _rootBorder.BorderThickness = new Thickness(1);
+                if (_resizeGrip != null) _resizeGrip.Visibility = Visibility.Collapsed;
+                if (_headerWrap != null) _headerWrap.Cursor = Cursors.Arrow;
+
+                _expandedPanel.Width = Math.Max(380, work.Width - 2);
+                _expandedPanel.Height = Math.Max(440, work.Height - 2);
+                Left = work.Left;
+                Top = work.Top;
+            }
+            else
+            {
+                _isMaximized = false;
+                _hostGrid.Margin = new Thickness(12);
+                _shadowLayer.Visibility = Visibility.Visible;
+                _shadowLayer.CornerRadius = new CornerRadius(12);
+                _rootBorder.CornerRadius = new CornerRadius(12);
+                _rootBorder.BorderThickness = new Thickness(1.2);
+                if (_resizeGrip != null) _resizeGrip.Visibility = Visibility.Visible;
+                if (_headerWrap != null) _headerWrap.Cursor = Cursors.SizeAll;
+
+                double rw = _restoreWidth >= 380 ? _restoreWidth : _settings.windowWidth;
+                double rh = _restoreHeight >= 440 ? _restoreHeight : _settings.windowHeight;
+                _expandedPanel.Width = rw;
+                _expandedPanel.Height = rh;
+                Left = _restoreLeft;
+                Top = _restoreTop;
+            }
+
+            UpdateHeaderToggles();
+        }
+
         private void ApplyMode()
         {
             if (_settings.collapsed)
             {
+                _isMaximized = false;
+                _hostGrid.Margin = new Thickness(12);
+                _shadowLayer.Visibility = Visibility.Visible;
                 _expandedPanel.Visibility = Visibility.Collapsed;
                 _miniPill.Visibility = Visibility.Visible;
                 _miniPill.Opacity = 1.0;
@@ -1745,10 +1850,25 @@ namespace AgyNotifier
                 _rootBorder.VerticalAlignment = VerticalAlignment.Stretch;
                 _shadowLayer.HorizontalAlignment = HorizontalAlignment.Stretch;
                 _shadowLayer.VerticalAlignment = VerticalAlignment.Stretch;
-                _rootBorder.CornerRadius = new CornerRadius(12);
-                _rootBorder.BorderThickness = new Thickness(1.2);
-                if (_shadowLayer != null) _shadowLayer.CornerRadius = new CornerRadius(12);
+                if (_isMaximized)
+                {
+                    _hostGrid.Margin = new Thickness(0);
+                    _shadowLayer.Visibility = Visibility.Collapsed;
+                    _rootBorder.CornerRadius = new CornerRadius(0);
+                    _rootBorder.BorderThickness = new Thickness(1);
+                    if (_resizeGrip != null) _resizeGrip.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    _hostGrid.Margin = new Thickness(12);
+                    _shadowLayer.Visibility = Visibility.Visible;
+                    _rootBorder.CornerRadius = new CornerRadius(12);
+                    _rootBorder.BorderThickness = new Thickness(1.2);
+                    if (_shadowLayer != null) _shadowLayer.CornerRadius = new CornerRadius(12);
+                    if (_resizeGrip != null) _resizeGrip.Visibility = Visibility.Visible;
+                }
             }
+            UpdateHeaderToggles();
         }
 
         private void TransitionMode(bool collapse)
@@ -1764,10 +1884,19 @@ namespace AgyNotifier
             double expW = _settings.windowWidth;
             double expH = _settings.windowHeight;
 
-            // Measure exact mini-pill natural size
-            _miniPill.Measure(new System.Windows.Size(Double.PositiveInfinity, Double.PositiveInfinity));
-            double pillW = Math.Max(220.0, _miniPill.DesiredSize.Width + 4.0);
-            double pillH = Math.Max(42.0, _miniPill.DesiredSize.Height + 3.0);
+            // Measure mini-pill natural size accurately even while _miniPill is Collapsed
+            // (WPF returns DesiredSize = 0,0 when Measure is called directly on a Collapsed element!)
+            double pillW = 220.0;
+            double pillH = 40.0;
+            UIElement pillChild = _miniPill.Child;
+            if (pillChild != null)
+            {
+                pillChild.Measure(new System.Windows.Size(Double.PositiveInfinity, Double.PositiveInfinity));
+                double padX = _miniPill.Padding.Left + _miniPill.Padding.Right + 3.0; // BorderThickness 1.5 * 2
+                double padY = _miniPill.Padding.Top + _miniPill.Padding.Bottom + 3.0;
+                pillW = Math.Max(120.0, pillChild.DesiredSize.Width + padX);
+                pillH = Math.Max(34.0, pillChild.DesiredSize.Height + padY);
+            }
 
             bool anchorRight = (Left + ActualWidth * 0.5) > (work.Left + work.Width * 0.5);
             HorizontalAlignment hAlign = anchorRight ? HorizontalAlignment.Right : HorizontalAlignment.Left;
@@ -1779,16 +1908,19 @@ namespace AgyNotifier
                 double curTop = Top;
                 double curW = _rootBorder.ActualWidth > 20 ? _rootBorder.ActualWidth : pillW;
                 double curH = _rootBorder.ActualHeight > 20 ? _rootBorder.ActualHeight : pillH;
+                double anchorRightEdge = curLeft + curW;
+                double expBorderW = expW + 2.4; // BorderThickness 1.2 * 2
+                double expBorderH = expH + 2.4;
 
-                double targetLeft = anchorRight ? (curLeft + curW - expW) : curLeft;
+                double targetLeft = anchorRight ? (anchorRightEdge - expBorderW) : curLeft;
                 double targetTop = curTop;
                 if (targetLeft < work.Left + 4) targetLeft = work.Left + 4;
-                if (targetLeft + expW + 24 > work.Right) targetLeft = work.Right - expW - 24;
-                if (targetTop + expH + 24 > work.Bottom) targetTop = Math.Max(work.Top + 4, work.Bottom - expH - 24);
+                if (targetLeft + expBorderW + 24 > work.Right) targetLeft = work.Right - expBorderW - 24;
+                if (targetTop + expBorderH + 24 > work.Bottom) targetTop = Math.Max(work.Top + 4, work.Bottom - expBorderH - 24);
 
                 // Size transparent host once — zero DWM window resize jitter!
-                _hostGrid.Width = expW;
-                _hostGrid.Height = expH;
+                _hostGrid.Width = expBorderW;
+                _hostGrid.Height = expBorderH;
                 Left = targetLeft;
                 Top = targetTop;
 
@@ -1812,8 +1944,8 @@ namespace AgyNotifier
                 CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
                 TimeSpan dur = TimeSpan.FromMilliseconds(260);
 
-                DoubleAnimation wAnim = new DoubleAnimation(curW, expW, dur) { EasingFunction = ease };
-                DoubleAnimation hAnim = new DoubleAnimation(curH, expH, dur) { EasingFunction = ease };
+                DoubleAnimation wAnim = new DoubleAnimation(curW, expBorderW, dur) { EasingFunction = ease };
+                DoubleAnimation hAnim = new DoubleAnimation(curH, expBorderH, dur) { EasingFunction = ease };
                 DoubleAnimation fadeAnim = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(200))
                 {
                     BeginTime = TimeSpan.FromMilliseconds(55),
@@ -1885,10 +2017,13 @@ namespace AgyNotifier
                     _expandedPanel.BeginAnimation(UIElement.OpacityProperty, null);
                     _expandSlide.BeginAnimation(TranslateTransform.YProperty, null);
 
-                    double newLeft = anchorRight ? (curLeft + curW - pillW) : curLeft;
+                    double anchorRightEdge = curLeft + curW;
                     _hostGrid.Width = Double.NaN;
                     _hostGrid.Height = Double.NaN;
                     ApplyMode();
+                    UpdateLayout();
+                    double exactPillW = _rootBorder.ActualWidth > 20 ? _rootBorder.ActualWidth : pillW;
+                    double newLeft = anchorRight ? (anchorRightEdge - exactPillW) : curLeft;
                     _miniPill.Opacity = 0.0;
                     Left = newLeft;
                     Top = curTop;
@@ -1985,6 +2120,13 @@ namespace AgyNotifier
                     cur = VisualTreeHelper.GetParent(cur);
                 }
             }
+            if (sender == _headerWrap && e.ClickCount == 2 && !_settings.collapsed)
+            {
+                e.Handled = true;
+                SetMaximized(!_isMaximized);
+                return;
+            }
+            if (_isMaximized) return;
             try
             {
                 e.Handled = true;
@@ -1995,7 +2137,7 @@ namespace AgyNotifier
 
         private void OnWindowLocationChanged(object sender, EventArgs e)
         {
-            if (!IsLoaded || _isAnimatingMode) return;
+            if (!IsLoaded || _isAnimatingMode || _isMaximized) return;
             _settings.windowLeft = Left;
             _settings.windowTop = Top;
             _settings.hasPosition = true;
@@ -2013,6 +2155,12 @@ namespace AgyNotifier
                 _gearPath.Stroke = BrushOf(_settingsOpen ? ColTextPrimary : ColIcon);
                 _gearBtn.Background = _settingsOpen ? BrushOf(ColActivePill) : MediaBrushes.Transparent;
                 _gearBtn.ToolTip = _settingsOpen ? "ปิดการตั้งค่า (Esc)" : "ตั้งค่า";
+            }
+            if (_maxBtn != null && _maxPath != null)
+            {
+                _maxPath.Data = GetGeo(_isMaximized ? GeoRestore : GeoMaximize);
+                _maxPath.Stroke = BrushOf(_isMaximized ? ColTextPrimary : ColIcon);
+                _maxBtn.ToolTip = _isMaximized ? "คืนขนาดเดิม" : "เปิดเต็มจอ";
             }
         }
 
@@ -2385,7 +2533,7 @@ namespace AgyNotifier
                 ? ColWindowBorder
                 : MediaColor.FromArgb(205, col.R, col.G, col.B);
             _rootBorder.BorderBrush = BrushOf(borderCol);
-            _rootBorder.BorderThickness = new Thickness(_settings.collapsed ? 1.5 : 1.2);
+            _rootBorder.BorderThickness = new Thickness(_settings.collapsed ? 1.5 : (_isMaximized ? 1.0 : 1.2));
 
             _miniStatus.Text = "Notigravity · " + badge;
 
@@ -3604,8 +3752,8 @@ namespace AgyNotifier
             Button btn = new Button
             {
                 Content = content,
-                Width = 26,
-                Height = 26,
+                Width = 24,
+                Height = 24,
                 Margin = new Thickness(1, 0, 0, 0),
                 Background = MediaBrushes.Transparent,
                 BorderThickness = new Thickness(0),
