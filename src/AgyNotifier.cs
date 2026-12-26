@@ -389,6 +389,16 @@ namespace AgyNotifier
                     CheckForUpdatesAsync(false);
                 };
                 startupUpdateTimer.Start();
+
+                DispatcherTimer periodicUpdateTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) };
+                periodicUpdateTimer.Tick += delegate
+                {
+                    if (_settings.autoCheckUpdates && !_updateAvailable)
+                    {
+                        CheckForUpdatesAsync(false);
+                    }
+                };
+                periodicUpdateTimer.Start();
             }
 
             Closing += OnWindowClosing;
