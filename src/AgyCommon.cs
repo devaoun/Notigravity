@@ -63,6 +63,7 @@ namespace AgyNotifier
         public bool autoLaunch { get; set; }
         public bool autoExpandOnAlert { get; set; }
         public bool logToolCommands { get; set; }
+        public bool notifyToolErrors { get; set; }
         public bool showSessionStart { get; set; }
         public double opacity { get; set; }
         public int maxHistory { get; set; }
@@ -88,6 +89,7 @@ namespace AgyNotifier
             autoLaunch = true;
             autoExpandOnAlert = true;
             logToolCommands = false;
+            notifyToolErrors = false;
             showSessionStart = true;
             opacity = 0.96;
             maxHistory = 200;
@@ -104,7 +106,7 @@ namespace AgyNotifier
 
     public static class NotifierPaths
     {
-        public const string AppVersion = "1.1.4";
+        public const string AppVersion = "1.1.5";
         public const string GitHubRepo = "devaoun/Notigravity";
         public const string FileMutexName = @"Local\AgyNotifierFileMutex";
         public const string WakeEventName = @"Local\AgyNotifierWake";

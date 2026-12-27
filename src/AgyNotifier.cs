@@ -407,6 +407,7 @@ namespace AgyNotifier
         private CheckBox _chkAutoExpand;
         private CheckBox _chkSession;
         private CheckBox _chkToolLog;
+        private CheckBox _chkToolErrors;
         private CheckBox _chkStartup;
         private CheckBox _chkAutoPaste;
         private CheckBox _chkBringToFront;
@@ -1127,6 +1128,11 @@ namespace AgyNotifier
                 _settings.logToolCommands = v;
                 NotifierPaths.SaveSettings(_settings);
             });
+            _chkToolErrors = MakeSettingCheck("บันทึก error ย่อยของ tool (งานยังไปต่อ)", _settings.notifyToolErrors, delegate(bool v)
+            {
+                _settings.notifyToolErrors = v;
+                NotifierPaths.SaveSettings(_settings);
+            });
             _chkStartup = MakeSettingCheck("เปิดโปรแกรมพร้อม Windows", IsStartupEnabled(), delegate(bool v)
             {
                 SetStartupEnabled(v);
@@ -1138,6 +1144,7 @@ namespace AgyNotifier
             sp.Children.Add(_chkAutoExpand);
             sp.Children.Add(_chkSession);
             sp.Children.Add(_chkToolLog);
+            sp.Children.Add(_chkToolErrors);
             sp.Children.Add(_chkStartup);
 
             _chkAutoPaste = MakeSettingCheck("วางลงช่องค้นหาอัตโนมัติ (Ctrl+K + Ctrl+V)", _settings.autoPasteSearch, delegate(bool v)

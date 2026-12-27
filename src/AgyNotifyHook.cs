@@ -55,35 +55,32 @@ namespace AgyNotifier
                     return 0;
                 }
 
-                // ULTRA-FAST PATH #1: PostToolUse without error on non-run_command tools (zero JSON parse, zero disk!)
-                if (hookEvent == "PostToolUse" &&
-                    rawJson.IndexOf("\"error\":\"", StringComparison.Ordinal) < 0 &&
-                    rawJson.IndexOf("\"error\": \"", StringComparison.Ordinal) < 0)
+                // ULTRA-FAST PATH #1: PostToolUse skips JSON parse + mutex unless user opted in to tool logs/errors
+                if (hookEvent == "PostToolUse")
                 {
-                    // No error string present — skip if not run_command (or even run_command when logToolCommands is false)
-                    if (rawJson.IndexOf("\"run_command\"", StringComparison.Ordinal) < 0)
+                    bool hasErrorKey =
+                        rawJson.IndexOf("\"error\":\"", StringComparison.Ordinal) >= 0 ||
+                        rawJson.IndexOf("\"error\": \"", StringComparison.Ordinal) >= 0;
+                    bool hasRealError = hasErrorKey &&
+                        !(rawJson.IndexOf("\"error\":\"\"", StringComparison.Ordinal) >= 0 ||
+                          rawJson.IndexOf("\"error\": \"\"", StringComparison.Ordinal) >= 0);
+                    bool isRunCmd = rawJson.IndexOf("\"run_command\"", StringComparison.Ordinal) >= 0;
+
+                    if (!hasRealError && !isRunCmd)
                     {
                         WriteResponse(hookEvent);
                         return 0;
                     }
-                    // Fast check settings file without full mutex/deserialize if false
+
                     string sText = File.Exists(NotifierPaths.SettingsFile)
                         ? File.ReadAllText(NotifierPaths.SettingsFile, Utf8NoBom)
                         : "";
-                    if (sText.IndexOf("\"logToolCommands\":true", StringComparison.Ordinal) < 0 &&
-                        sText.IndexOf("\"logToolCommands\": true", StringComparison.Ordinal) < 0)
-                    {
-                        WriteResponse(hookEvent);
-                        return 0;
-                    }
-                }
-                else if (hookEvent == "PostToolUse")
-                {
-                    // Check for empty error field: "error":"" or "error": ""
-                    bool hasRealError =
-                        !(rawJson.IndexOf("\"error\":\"\"", StringComparison.Ordinal) >= 0 ||
-                          rawJson.IndexOf("\"error\": \"\"", StringComparison.Ordinal) >= 0);
-                    if (!hasRealError && rawJson.IndexOf("\"run_command\"", StringComparison.Ordinal) < 0)
+                    bool wantToolErrors = sText.IndexOf("\"notifyToolErrors\":true", StringComparison.Ordinal) >= 0 ||
+                                          sText.IndexOf("\"notifyToolErrors\": true", StringComparison.Ordinal) >= 0;
+                    bool wantToolLog = sText.IndexOf("\"logToolCommands\":true", StringComparison.Ordinal) >= 0 ||
+                                       sText.IndexOf("\"logToolCommands\": true", StringComparison.Ordinal) >= 0;
+
+                    if (!(hasRealError && wantToolErrors) && !(isRunCmd && wantToolLog))
                     {
                         WriteResponse(hookEvent);
                         return 0;
@@ -222,23 +219,26 @@ namespace AgyNotifier
 
                     if (!string.IsNullOrEmpty(err))
                     {
-                        string cmdHint = "";
-                        if (toolCall != null)
+                        // Recoverable PostToolUse errors happen while the agent keeps working (e.g. bad MCP arg).
+                        // Do NOT overwrite live state to "error", do NOT drop the active task, and only log quietly if opted in.
+                        if (settings.notifyToolErrors)
                         {
-                            Dictionary<string, object> tArgs = GetDict(toolCall, "args");
-                            if (tArgs != null)
+                            string cmdHint = "";
+                            if (toolCall != null)
                             {
-                                string cmd = GetStr(tArgs, "CommandLine");
-                                if (!string.IsNullOrEmpty(cmd)) cmdHint = " (" + CleanPreview(cmd, 80) + ")";
+                                Dictionary<string, object> tArgs = GetDict(toolCall, "args");
+                                if (tArgs != null)
+                                {
+                                    string cmd = GetStr(tArgs, "CommandLine");
+                                    if (!string.IsNullOrEmpty(cmd)) cmdHint = " (" + CleanPreview(cmd, 80) + ")";
+                                }
                             }
-                        }
 
-                        string title = "คำสั่งเกิดข้อผิดพลาด: " + toolName;
-                        string msg = err + cmdHint;
-                        SaveLiveState("error", "พบข้อผิดพลาด", title + " — " + CleanPreview(err, 120), project, agyProjectId, agyChatTitle, model, conversationId, snap);
-                        Append("PostToolUse", "error", title, msg, project, agyProjectId, agyChatTitle, toolName, conversationId, snap, settings.maxHistory);
-                        shouldWake = true;
-                        shouldAutoLaunch = true;
+                            string title = "tool ผิดพลาด (งานยังไปต่อ): " + toolName;
+                            string msg = err + cmdHint;
+                            Append("PostToolUse", "tool", title, msg, project, agyProjectId, agyChatTitle, toolName, conversationId, snap, settings.maxHistory);
+                            shouldWake = true;
+                        }
                     }
                     else if (settings.logToolCommands && toolName == "run_command")
                     {
@@ -268,8 +268,10 @@ namespace AgyNotifier
                     if (reason == "ERROR" || !string.IsNullOrEmpty(err))
                     {
                         string msg = !string.IsNullOrEmpty(err) ? err : (!string.IsNullOrEmpty(lastUserInput) ? lastUserInput : "เกิดข้อผิดพลาดระหว่างทำงาน");
-                        SaveLiveState("error", "งานหยุดเพราะเกิด Error", msg, project, agyProjectId, agyChatTitle, model, conversationId, snap);
-                        Append("Stop", "error", "งานหยุดเพราะเกิด Error", msg, project, agyProjectId, agyChatTitle, "", conversationId, snap, settings.maxHistory);
+                        string errKind, errStatus, errTitle;
+                        ClassifyStopError(err, out errKind, out errStatus, out errTitle);
+                        SaveLiveState(errStatus, errTitle, msg, project, agyProjectId, agyChatTitle, model, conversationId, snap);
+                        Append("Stop", errKind, errTitle, msg, project, agyProjectId, agyChatTitle, "", conversationId, snap, settings.maxHistory);
                         shouldWake = true;
                         shouldAutoLaunch = true;
                     }
@@ -945,6 +947,89 @@ namespace AgyNotifier
                 }
             }
             return "";
+        }
+
+        private static void ClassifyStopError(string err, out string kind, out string liveStatus, out string title)
+        {
+            if (string.IsNullOrEmpty(err))
+            {
+                kind = "error";
+                liveStatus = "error";
+                title = "งานหยุดเพราะเกิด Error";
+                return;
+            }
+
+            string lower = err.ToLowerInvariant();
+
+            // 1. Temporary Rate Limit / Quota exhaustion
+            if (lower.IndexOf("rate limit", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("rate_limit", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("ratelimit", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("too many requests", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("resource_exhausted", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("resource exhausted", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("quota", StringComparison.Ordinal) >= 0 ||
+                ContainsStatusCode(lower, "429"))
+            {
+                kind = "warning";
+                liveStatus = "waiting";
+                title = "หยุดชั่วคราว (ติด Rate Limit / โควตา)";
+                return;
+            }
+
+            // 2. Transient Network / Service unavailable / Timeout
+            if (lower.IndexOf("timed out", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("timeout", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("deadline exceeded", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("deadline_exceeded", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("econnrefused", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("econnreset", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("etimedout", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("enotfound", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("socket hang up", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("connection reset", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("connection refused", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("connection closed", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("broken pipe", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("service unavailable", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("unavailable", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("bad gateway", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("gateway timeout", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("internal server error", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("overloaded", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("temporarily", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("try again", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("network error", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("fetch failed", StringComparison.Ordinal) >= 0 ||
+                ContainsStatusCode(lower, "502") ||
+                ContainsStatusCode(lower, "503") ||
+                ContainsStatusCode(lower, "504"))
+            {
+                kind = "warning";
+                liveStatus = "waiting";
+                title = "หยุดชั่วคราว (Service / เครือข่ายขัดข้อง)";
+                return;
+            }
+
+            // 3. Fatal / Unknown Stop error
+            kind = "error";
+            liveStatus = "error";
+            title = "งานหยุดเพราะเกิด Error";
+        }
+
+        private static bool ContainsStatusCode(string text, string code)
+        {
+            int idx = 0;
+            while (true)
+            {
+                idx = text.IndexOf(code, idx, StringComparison.Ordinal);
+                if (idx < 0) return false;
+                bool leftOk = (idx == 0) || !char.IsDigit(text[idx - 1]);
+                int end = idx + code.Length;
+                bool rightOk = (end >= text.Length) || !char.IsDigit(text[end]);
+                if (leftOk && rightOk) return true;
+                idx = end;
+            }
         }
 
         static void WriteResponse(string hookEvent)
