@@ -106,7 +106,7 @@ namespace AgyNotifier
 
     public static class NotifierPaths
     {
-        public const string AppVersion = "1.1.5";
+        public const string AppVersion = "1.1.6";
         public const string GitHubRepo = "devaoun/Notigravity";
         public const string FileMutexName = @"Local\AgyNotifierFileMutex";
         public const string WakeEventName = @"Local\AgyNotifierWake";

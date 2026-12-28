@@ -1887,7 +1887,7 @@ namespace AgyNotifier
             }
 
             _isAnimatingMode = true;
-            Rect work = SystemParameters.WorkArea;
+            Rect work = GetCurrentMonitorWorkArea();
             double expW = _settings.windowWidth;
             double expH = _settings.windowHeight;
 
@@ -2055,13 +2055,19 @@ namespace AgyNotifier
         private void ApplyPosition()
         {
             Rect work = SystemParameters.WorkArea;
+            double virtualLeft = SystemParameters.VirtualScreenLeft;
+            double virtualTop = SystemParameters.VirtualScreenTop;
+            double virtualRight = virtualLeft + SystemParameters.VirtualScreenWidth;
+            double virtualBottom = virtualTop + SystemParameters.VirtualScreenHeight;
             double totalW = _settings.windowWidth + 26;
             if (_settings.hasPosition)
             {
                 double x = _settings.windowLeft;
                 double y = _settings.windowTop;
-                if (x < work.Left - 80 || x > work.Right - 100) x = work.Right - totalW - 18;
-                if (y < work.Top - 20 || y > work.Bottom - 80) y = work.Top + 28;
+                // Validate against the whole virtual desktop, not only the primary monitor:
+                // a widget saved on a secondary monitor must stay there across restarts.
+                if (x < virtualLeft - 80 || x > virtualRight - 100) x = work.Right - totalW - 18;
+                if (y < virtualTop - 20 || y > virtualBottom - 80) y = work.Top + 28;
                 Left = x;
                 Top = y;
             }
@@ -2098,7 +2104,7 @@ namespace AgyNotifier
             };
             t.DragDelta += delegate(object s, DragDeltaEventArgs e)
             {
-                Rect work = SystemParameters.WorkArea;
+                Rect work = GetCurrentMonitorWorkArea();
                 double maxW = Math.Max(480, work.Width - 40);
                 double maxH = Math.Max(680, work.Height - 40);
                 double newW = Math.Max(380, Math.Min(maxW, _expandedPanel.Width + e.HorizontalChange));
