@@ -2595,9 +2595,10 @@ namespace AgyNotifier
             MediaColor col = ColorForStatus(st);
             string proj = !string.IsNullOrEmpty(task.project) ? task.project : task.workspace;
 
+            MediaColor cardBg = TintSurface(ColSurface, col, 0.05);
             Border card = new Border
             {
-                Background = BrushOf(ColSurface),
+                Background = BrushOf(cardBg),
                 BorderBrush = BrushOf(ColBorder),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
@@ -2978,10 +2979,14 @@ namespace AgyNotifier
         {
             MediaColor col = ColorForKind(ev.kind);
 
-            // Calm flat Antigravity card — zero loud colored card borders
+            // Calm flat Antigravity card with very subtle status-tinted background
+            double tintStrength = ev.read ? 0.02 : 0.045;
+            MediaBrush cardBg = BrushOf(TintSurface(ColSurface, col, tintStrength));
+            MediaBrush cardHoverBg = BrushOf(TintSurface(ColSurfaceHover, col, tintStrength + 0.03));
+
             Border card = new Border
             {
-                Background = BrushOf(ColSurface),
+                Background = cardBg,
                 BorderBrush = BrushOf(ColBorder),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
@@ -2990,8 +2995,8 @@ namespace AgyNotifier
                 ToolTip = NotifierPaths.FromMs(ev.timestampMs).ToString("dd/MM/yyyy HH:mm:ss")
             };
 
-            card.MouseEnter += delegate { card.Background = BrushOf(ColSurfaceHover); };
-            card.MouseLeave += delegate { card.Background = BrushOf(ColSurface); };
+            card.MouseEnter += delegate { card.Background = cardHoverBg; };
+            card.MouseLeave += delegate { card.Background = cardBg; };
 
             StackPanel body = new StackPanel();
 
@@ -4097,6 +4102,17 @@ namespace AgyNotifier
             if (filter == "error") return ev.kind == "error";
             if (filter == "session") return ev.kind == "session" || ev.kind == "canceled";
             return true;
+        }
+
+        private static MediaColor TintSurface(MediaColor baseColor, MediaColor accent, double strength)
+        {
+            if (strength <= 0 || accent == ColIdle || accent == ColTextMuted) return baseColor;
+            double s = Math.Min(1.0, strength);
+            double inv = 1.0 - s;
+            byte r = (byte)Math.Round(baseColor.R * inv + accent.R * s);
+            byte g = (byte)Math.Round(baseColor.G * inv + accent.G * s);
+            byte b = (byte)Math.Round(baseColor.B * inv + accent.B * s);
+            return MediaColor.FromRgb(r, g, b);
         }
 
         private static MediaColor ColorForStatus(string status)
