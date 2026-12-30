@@ -363,6 +363,7 @@ namespace AgyNotifier
         private System.Windows.Shapes.Path _maxPath;
         private Border _headerWrap;
         private bool _isMaximized = false;
+        private bool _wasMaximizedBeforeCollapse = false;
         private double _restoreLeft;
         private double _restoreTop;
         private double _restoreWidth;
@@ -405,6 +406,7 @@ namespace AgyNotifier
         private CheckBox _chkSound;
         private CheckBox _chkAutoLaunch;
         private CheckBox _chkAutoExpand;
+        private CheckBox _chkAutoExpandOnNotify;
         private CheckBox _chkSession;
         private CheckBox _chkToolLog;
         private CheckBox _chkToolErrors;
@@ -697,8 +699,13 @@ namespace AgyNotifier
             {
                 if (_isMaximized)
                 {
+                    _wasMaximizedBeforeCollapse = true;
                     SetMaximized(false);
                     UpdateLayout();
+                }
+                else
+                {
+                    _wasMaximizedBeforeCollapse = false;
                 }
                 _settings.collapsed = true;
                 NotifierPaths.SaveSettings(_settings);
@@ -1118,6 +1125,11 @@ namespace AgyNotifier
                 _settings.autoExpandOnAlert = v;
                 NotifierPaths.SaveSettings(_settings);
             });
+            _chkAutoExpandOnNotify = MakeSettingCheck("ขยายอัตโนมัติเมื่อหุบอยู่และมีแจ้งเตือนใหม่ (รวมถึงเสร็จสิ้น)", _settings.autoExpandOnNotify, delegate(bool v)
+            {
+                _settings.autoExpandOnNotify = v;
+                NotifierPaths.SaveSettings(_settings);
+            });
             _chkSession = MakeSettingCheck("แจ้งเตือนเมื่อเริ่มแชทใหม่ (SessionStart)", _settings.showSessionStart, delegate(bool v)
             {
                 _settings.showSessionStart = v;
@@ -1142,6 +1154,7 @@ namespace AgyNotifier
             sp.Children.Add(_chkSound);
             sp.Children.Add(_chkAutoLaunch);
             sp.Children.Add(_chkAutoExpand);
+            sp.Children.Add(_chkAutoExpandOnNotify);
             sp.Children.Add(_chkSession);
             sp.Children.Add(_chkToolLog);
             sp.Children.Add(_chkToolErrors);
@@ -1864,6 +1877,7 @@ namespace AgyNotifier
                     _rootBorder.CornerRadius = new CornerRadius(0);
                     _rootBorder.BorderThickness = new Thickness(1);
                     if (_resizeGrip != null) _resizeGrip.Visibility = Visibility.Collapsed;
+                    if (_headerWrap != null) _headerWrap.Cursor = Cursors.Arrow;
                 }
                 else
                 {
@@ -1873,16 +1887,41 @@ namespace AgyNotifier
                     _rootBorder.BorderThickness = new Thickness(1.2);
                     if (_shadowLayer != null) _shadowLayer.CornerRadius = new CornerRadius(12);
                     if (_resizeGrip != null) _resizeGrip.Visibility = Visibility.Visible;
+                    if (_headerWrap != null) _headerWrap.Cursor = Cursors.SizeAll;
                 }
             }
             UpdateHeaderToggles();
+        }
+
+        private void RestoreMaximizedFromCollapse()
+        {
+            _wasMaximizedBeforeCollapse = false;
+            _settings.collapsed = false;
+            _isMaximized = true;
+            Rect work = GetCurrentMonitorWorkArea();
+            _expandedPanel.Width = Math.Max(380, work.Width - 2);
+            _expandedPanel.Height = Math.Max(440, work.Height - 2);
+            Left = work.Left;
+            Top = work.Top;
+            ApplyMode();
         }
 
         private void TransitionMode(bool collapse)
         {
             if (_isAnimatingMode || !IsVisible)
             {
+                if (!collapse && _wasMaximizedBeforeCollapse)
+                {
+                    RestoreMaximizedFromCollapse();
+                    return;
+                }
                 ApplyMode();
+                return;
+            }
+
+            if (!collapse && _wasMaximizedBeforeCollapse)
+            {
+                RestoreMaximizedFromCollapse();
                 return;
             }
 
@@ -2285,9 +2324,14 @@ namespace AgyNotifier
                         ChimePlayer.Play(newest.kind);
                     }
 
-                    if (_settings.autoExpandOnAlert && isAlert && _settings.collapsed)
+                    bool shouldAutoExpand =
+                        (_settings.autoExpandOnAlert && isAlert) ||
+                        (_settings.autoExpandOnNotify && isVisibleNotify);
+
+                    if (shouldAutoExpand && _settings.collapsed)
                     {
                         _settings.collapsed = false;
+                        NotifierPaths.SaveSettings(_settings);
                         TransitionMode(false);
                     }
 
@@ -2295,7 +2339,7 @@ namespace AgyNotifier
                     {
                         BringToFrontNoActivate();
                     }
-                    else if (_settings.autoExpandOnAlert && isAlert)
+                    else if (shouldAutoExpand)
                     {
                         BringToFrontNoActivate();
                     }
@@ -2595,7 +2639,7 @@ namespace AgyNotifier
             MediaColor col = ColorForStatus(st);
             string proj = !string.IsNullOrEmpty(task.project) ? task.project : task.workspace;
 
-            MediaColor cardBg = TintSurface(ColSurface, col, 0.05);
+            MediaColor cardBg = TintSurface(ColSurface, col, 0.09);
             Border card = new Border
             {
                 Background = BrushOf(cardBg),
@@ -2635,16 +2679,19 @@ namespace AgyNotifier
                 Border projPill = new Border
                 {
                     Margin = new Thickness(7, 0, 0, 0),
-                    Padding = new Thickness(6, 1, 6, 1),
+                    Padding = new Thickness(6, 1.5, 6, 1.5),
                     CornerRadius = new CornerRadius(5),
-                    Background = BrushOf(ColActivePill),
+                    Background = BrushOf(MediaColor.FromArgb(24, 255, 255, 255)),
+                    BorderBrush = BrushOf(MediaColor.FromArgb(28, 255, 255, 255)),
+                    BorderThickness = new Thickness(1),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 projPill.Child = new TextBlock
                 {
                     Text = proj,
-                    Foreground = BrushOf(ColTextSecondary),
-                    FontSize = 10
+                    Foreground = BrushOf(ColTextPrimary),
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.Medium
                 };
                 titleRow.Children.Add(projPill);
             }
@@ -2979,8 +3026,8 @@ namespace AgyNotifier
         {
             MediaColor col = ColorForKind(ev.kind);
 
-            // Calm flat Antigravity card with very subtle status-tinted background
-            double tintStrength = ev.read ? 0.02 : 0.045;
+            // Calm flat Antigravity card with subtle status-tinted background
+            double tintStrength = ev.read ? 0.045 : 0.085;
             MediaBrush cardBg = BrushOf(TintSurface(ColSurface, col, tintStrength));
             MediaBrush cardHoverBg = BrushOf(TintSurface(ColSurfaceHover, col, tintStrength + 0.03));
 
@@ -3122,19 +3169,31 @@ namespace AgyNotifier
 
                 if (!string.IsNullOrEmpty(evProj))
                 {
-                    StackPanel projTag = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-                    System.Windows.Shapes.Path folderIcon = MakeVectorIcon(GeoFolder, ColTextMuted, 11);
+                    Border projPill = new Border
+                    {
+                        Margin = new Thickness(0, 0, 9, 0),
+                        Padding = new Thickness(6, 1.5, 6.5, 1.5),
+                        CornerRadius = new CornerRadius(5),
+                        Background = BrushOf(MediaColor.FromArgb(22, 255, 255, 255)),
+                        BorderBrush = BrushOf(MediaColor.FromArgb(28, 255, 255, 255)),
+                        BorderThickness = new Thickness(1),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    StackPanel projTag = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    System.Windows.Shapes.Path folderIcon = MakeVectorIcon(GeoFolder, ColTextSecondary, 10.5);
                     folderIcon.Margin = new Thickness(0, 0, 4.5, 0);
                     folderIcon.VerticalAlignment = VerticalAlignment.Center;
                     projTag.Children.Add(folderIcon);
                     projTag.Children.Add(new TextBlock
                     {
                         Text = evProj,
-                        Foreground = new SolidColorBrush(ColTextMuted),
+                        Foreground = BrushOf(ColTextPrimary),
                         FontSize = 11,
+                        FontWeight = FontWeights.Medium,
                         VerticalAlignment = VerticalAlignment.Center
                     });
-                    leftMeta.Children.Add(projTag);
+                    projPill.Child = projTag;
+                    leftMeta.Children.Add(projPill);
                 }
 
                 if (hasFile)
@@ -3858,10 +3917,21 @@ namespace AgyNotifier
             });
             menu.Items.Add("ย่อเป็นแถบเล็ก / ขยาย", null, delegate
             {
-                _settings.collapsed = !_settings.collapsed;
+                bool collapse = !_settings.collapsed;
+                if (collapse && _isMaximized)
+                {
+                    _wasMaximizedBeforeCollapse = true;
+                    SetMaximized(false);
+                    UpdateLayout();
+                }
+                else if (collapse)
+                {
+                    _wasMaximizedBeforeCollapse = false;
+                }
+                _settings.collapsed = collapse;
                 NotifierPaths.SaveSettings(_settings);
                 ShowFromTray();
-                TransitionMode(_settings.collapsed);
+                TransitionMode(collapse);
             });
             _trayDndItem = new WinForms.ToolStripMenuItem("โหมดห้ามรบกวน / เล่นเกม")
             {

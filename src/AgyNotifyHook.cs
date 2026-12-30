@@ -18,6 +18,7 @@ namespace AgyNotifier
         public long inputTokens = 0;
         public long cacheReadTokens = 0;
         public long outputTokens = 0;
+        public string lastResponse = "";
         public long contextTokens { get { return inputTokens + cacheReadTokens; } }
     }
 
@@ -152,7 +153,7 @@ namespace AgyNotifier
                 // Extract fast transcript snapshot (48KB tail first, pre-filtered)
                 TranscriptSnapshot snap = (hookEvent == "SessionStart")
                     ? new TranscriptSnapshot()
-                    : ReadTranscriptSnapshotFast(transcriptPath, conversationId, ser);
+                    : ReadTranscriptSnapshotFast(transcriptPath, conversationId, ser, hookEvent == "Stop");
 
                 Dictionary<string, object> toolCall = GetDict(payload, "toolCall");
                 string directFilePath = ExtractToolCallFilePath(toolCall, ser);
@@ -293,24 +294,36 @@ namespace AgyNotifier
                     }
                     else
                     {
-                        string msg = lastUserInput;
-                        if (string.IsNullOrEmpty(msg))
+                        string questionPreview;
+                        if (LooksLikeQuestionForUser(snap.lastResponse, out questionPreview))
                         {
-                            LiveState prev = NotifierPaths.LoadState();
-                            if (prev != null && prev.conversationId == conversationId &&
-                                !string.IsNullOrEmpty(prev.detail) &&
-                                !prev.detail.StartsWith("กำลังประมวลผล"))
-                            {
-                                msg = prev.detail;
-                            }
-                            else
-                            {
-                                msg = "Antigravity ทำงานเสร็จเรียบร้อยแล้ว";
-                            }
+                            string msg = !string.IsNullOrEmpty(questionPreview) ? questionPreview : lastUserInput;
+                            if (string.IsNullOrEmpty(msg)) msg = "Antigravity มีคำถามรอคำตอบจากคุณ";
+                            if (!fullyIdle) msg += " (ยังมีงานเบื้องหลังทำงานอยู่)";
+                            SaveLiveState("waiting", "รอคำตอบจากคุณ", msg, project, agyProjectId, agyChatTitle, model, conversationId, snap);
+                            Append("Stop", "ask", "ต้องการคำตอบจากคุณ", msg, project, agyProjectId, agyChatTitle, "", conversationId, snap, settings.maxHistory);
                         }
-                        if (!fullyIdle) msg += " (ยังมีงานเบื้องหลังทำงานอยู่)";
-                        SaveLiveState("done", "ทำงานเสร็จสิ้น", msg, project, agyProjectId, agyChatTitle, model, conversationId, snap);
-                        Append("Stop", "done", "ทำงานเสร็จสิ้น", msg, project, agyProjectId, agyChatTitle, "", conversationId, snap, settings.maxHistory);
+                        else
+                        {
+                            string msg = lastUserInput;
+                            if (string.IsNullOrEmpty(msg))
+                            {
+                                LiveState prev = NotifierPaths.LoadState();
+                                if (prev != null && prev.conversationId == conversationId &&
+                                    !string.IsNullOrEmpty(prev.detail) &&
+                                    !prev.detail.StartsWith("กำลังประมวลผล"))
+                                {
+                                    msg = prev.detail;
+                                }
+                                else
+                                {
+                                    msg = "Antigravity ทำงานเสร็จเรียบร้อยแล้ว";
+                                }
+                            }
+                            if (!fullyIdle) msg += " (ยังมีงานเบื้องหลังทำงานอยู่)";
+                            SaveLiveState("done", "ทำงานเสร็จสิ้น", msg, project, agyProjectId, agyChatTitle, model, conversationId, snap);
+                            Append("Stop", "done", "ทำงานเสร็จสิ้น", msg, project, agyProjectId, agyChatTitle, "", conversationId, snap, settings.maxHistory);
+                        }
                         shouldWake = true;
                         shouldAutoLaunch = true;
                     }
@@ -624,7 +637,7 @@ namespace AgyNotifier
             catch { }
         }
 
-        static TranscriptSnapshot ReadTranscriptSnapshotFast(string transcriptPath, string conversationId, JavaScriptSerializer ser)
+        static TranscriptSnapshot ReadTranscriptSnapshotFast(string transcriptPath, string conversationId, JavaScriptSerializer ser, bool captureLastResponse)
         {
             string path = transcriptPath;
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
@@ -639,21 +652,22 @@ namespace AgyNotifier
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return new TranscriptSnapshot();
 
             // Fast first pass: 48 KB tail (covers 95% of turns); retry 256 KB only if tokens missing
-            TranscriptSnapshot snap = ScanTail(path, 48 * 1024, ser);
+            TranscriptSnapshot snap = ScanTail(path, 48 * 1024, ser, captureLastResponse);
             if (snap.contextTokens == 0)
             {
-                snap = ScanTail(path, 256 * 1024, ser);
+                snap = ScanTail(path, 256 * 1024, ser, captureLastResponse);
             }
             return snap;
         }
 
-        static TranscriptSnapshot ScanTail(string path, int maxBytes, JavaScriptSerializer ser)
+        static TranscriptSnapshot ScanTail(string path, int maxBytes, JavaScriptSerializer ser, bool captureLastResponse)
         {
             TranscriptSnapshot snap = new TranscriptSnapshot();
             try
             {
                 List<string> tailLines = ReadTailLines(path, maxBytes);
                 bool foundTokens = false;
+                bool foundResponse = false;
                 string lastEditedPath = "";
                 string lastReadPath = "";
                 HashSet<string> turnFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -678,12 +692,25 @@ namespace AgyNotifier
 
                     bool hasTokens = !foundTokens && ln.IndexOf("\"input_tokens\"", StringComparison.Ordinal) >= 0;
                     bool hasTools = !crossedUserInput && ln.IndexOf("\"tool_calls\"", StringComparison.Ordinal) >= 0;
-                    if (!hasTokens && !hasTools) continue;
+                    bool hasContent = captureLastResponse && !foundResponse && !crossedUserInput &&
+                        ln.IndexOf("\"tool_calls\"", StringComparison.Ordinal) < 0 &&
+                        ln.IndexOf("\"content\"", StringComparison.Ordinal) >= 0;
+                    if (!hasTokens && !hasTools && !hasContent) continue;
 
                     Dictionary<string, object> obj = null;
                     try { obj = ser.Deserialize<Dictionary<string, object>>(ln); }
                     catch { continue; }
                     if (obj == null) continue;
+
+                    if (hasContent)
+                    {
+                        string content = GetStr(obj, "content");
+                        if (!string.IsNullOrWhiteSpace(content))
+                        {
+                            snap.lastResponse = content;
+                            foundResponse = true;
+                        }
+                    }
 
                     if (hasTokens)
                     {
@@ -947,6 +974,201 @@ namespace AgyNotifier
                 }
             }
             return "";
+        }
+
+        private static bool LooksLikeQuestionForUser(string content, out string questionPreview)
+        {
+            questionPreview = "";
+            if (string.IsNullOrWhiteSpace(content)) return false;
+
+            // Remove fenced code blocks so code/ternary '?' never triggers false positives
+            string stripped = System.Text.RegularExpressions.Regex.Replace(
+                content, @"```[\s\S]*?```", "", System.Text.RegularExpressions.RegexOptions.Multiline);
+
+            string[] rawLines = stripped.Replace("\r", "").Split('\n');
+            List<string> lines = new List<string>();
+            foreach (string raw in rawLines)
+            {
+                string t = raw.Trim();
+                if (string.IsNullOrEmpty(t)) continue;
+                if (t == "---" || t == "***" || t == "___") continue;
+                if (t.StartsWith("<truncated ", StringComparison.OrdinalIgnoreCase)) continue;
+                lines.Add(t);
+            }
+            if (lines.Count == 0) return false;
+
+            // 1. Check trailing list items themselves FIRST — numbered/bulleted lists are often questions!
+            int idx = lines.Count - 1;
+            int trailingListCount = 0;
+            int firstListQuestionIdx = -1;
+            while (idx >= 0 && IsListLine(lines[idx]))
+            {
+                if (HasQuestionMark(lines[idx])) firstListQuestionIdx = idx;
+                trailingListCount++;
+                idx--;
+            }
+
+            if (firstListQuestionIdx >= 0)
+            {
+                // Pick all trailing list question lines (up to 2) for a clear preview, prefixed with section header if present
+                List<string> qParts = new List<string>();
+                for (int j = firstListQuestionIdx; j < lines.Count; j++)
+                {
+                    if (HasQuestionMark(lines[j]))
+                    {
+                        qParts.Add(StripMarkdownMarkers(lines[j]));
+                        if (qParts.Count >= 2) break;
+                    }
+                }
+                string preview = string.Join(" · ", qParts.ToArray());
+                if (idx >= 0 && !IsListLine(lines[idx]))
+                {
+                    string header = StripHeadingAndMarkers(lines[idx]);
+                    if (!string.IsNullOrEmpty(header) && header.Length <= 80)
+                        preview = header + " · " + preview;
+                }
+                questionPreview = CleanPreview(preview, 260);
+                return true;
+            }
+
+            if (idx < 0) return false;
+
+            string targetLine = lines[idx];
+            string cleaned = StripMarkdownAndUrls(targetLine);
+            bool isQuestion = false;
+
+            if (!targetLine.StartsWith("#", StringComparison.Ordinal))
+            {
+                if (HasQuestionMark(targetLine))
+                {
+                    isQuestion = true;
+                }
+                else if (trailingListCount >= 2)
+                {
+                    string lower = cleaned.ToLowerInvariant();
+                    bool endsWithPrompt = cleaned.EndsWith(":", StringComparison.Ordinal) ||
+                                          cleaned.EndsWith("：", StringComparison.Ordinal) ||
+                                          cleaned.EndsWith("ครับ", StringComparison.Ordinal) ||
+                                          cleaned.EndsWith("ค่ะ", StringComparison.Ordinal) ||
+                                          cleaned.EndsWith("คะ", StringComparison.Ordinal);
+                    bool hasChoiceWord =
+                        lower.Contains("แบบไหน") || lower.Contains("ข้อไหน") || lower.Contains("ทางไหน") ||
+                        lower.Contains("อย่างไหน") || lower.Contains("อย่างไร") || lower.Contains("ยังไง") ||
+                        lower.Contains("เลือก") || lower.Contains("which ") || lower.Contains("choose ") ||
+                        lower.Contains("prefer ");
+                    if (endsWithPrompt && hasChoiceWord) isQuestion = true;
+                }
+
+                // Check one line up if the final line is a brief trailing parenthetical note
+                if (!isQuestion && idx > 0 && IsNoteLine(targetLine))
+                {
+                    string prevLine = lines[idx - 1];
+                    if (!prevLine.StartsWith("#", StringComparison.Ordinal) && HasQuestionMark(prevLine))
+                    {
+                        targetLine = prevLine;
+                        idx = idx - 1;
+                        isQuestion = true;
+                    }
+                }
+            }
+
+            if (isQuestion)
+            {
+                // Build concise preview: prepend short preceding context line when the question itself is brief
+                string preview = StripMarkdownMarkers(targetLine);
+                if (preview.Length < 55 && idx > 0 && !lines[idx - 1].StartsWith("#", StringComparison.Ordinal) && !IsListLine(lines[idx - 1]))
+                {
+                    string ctx = StripMarkdownMarkers(lines[idx - 1]);
+                    if (!string.IsNullOrEmpty(ctx)) preview = ctx + " · " + preview;
+                }
+                questionPreview = CleanPreview(preview, 260);
+                return true;
+            }
+
+            // 2. Catch multi-section interview replies ending with "ตอบทั้ง N ข้อได้เลยครับ ..."
+            //    even when the actual '?' questions appear slightly above a GUESS/note block.
+            int tailStart = Math.Max(0, lines.Count - 2);
+            bool hasAnswerCue = false;
+            int cueIdx = -1;
+            for (int i = lines.Count - 1; i >= tailStart; i--)
+            {
+                if (lines[i].StartsWith("#", StringComparison.Ordinal)) continue;
+                string cl = StripMarkdownAndUrls(lines[i]).ToLowerInvariant();
+                if (cl.Contains("ตอบทั้ง") || cl.Contains("ช่วยตอบ") || cl.Contains("รบกวนตอบ") ||
+                    cl.Contains("ตอบคำถาม") || cl.Contains("ตอบข้อ") ||
+                    cl.Contains("please answer") || cl.Contains("answer the questions"))
+                {
+                    hasAnswerCue = true;
+                    cueIdx = i;
+                    break;
+                }
+            }
+
+            if (hasAnswerCue)
+            {
+                string firstQ = "";
+                string qHeader = "";
+                for (int i = 0; i < cueIdx; i++)
+                {
+                    if (lines[i].StartsWith("#", StringComparison.Ordinal) && lines[i].Contains("คำถาม"))
+                    {
+                        qHeader = StripHeadingAndMarkers(lines[i]);
+                    }
+                    else if (!lines[i].StartsWith("#", StringComparison.Ordinal) && HasQuestionMark(lines[i]))
+                    {
+                        if (string.IsNullOrEmpty(firstQ)) firstQ = StripMarkdownMarkers(lines[i]);
+                    }
+                }
+                if (!string.IsNullOrEmpty(firstQ))
+                {
+                    string cueText = StripMarkdownMarkers(lines[cueIdx]);
+                    string prefix = !string.IsNullOrEmpty(qHeader) ? qHeader + " · " : "";
+                    questionPreview = CleanPreview(prefix + cueText + " — " + firstQ, 260);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool HasQuestionMark(string line)
+        {
+            string cleaned = StripMarkdownAndUrls(line);
+            return cleaned.IndexOf('?') >= 0 || cleaned.IndexOf('？') >= 0;
+        }
+
+        private static string StripHeadingAndMarkers(string line)
+        {
+            string s = System.Text.RegularExpressions.Regex.Replace(line, @"^#{1,6}\s+", "");
+            return StripMarkdownMarkers(s);
+        }
+
+        private static bool IsListLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            return System.Text.RegularExpressions.Regex.IsMatch(line, @"^(\d+[.)]|[-*•])\s+");
+        }
+
+        private static bool IsNoteLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            return (line.StartsWith("(", StringComparison.Ordinal) && line.EndsWith(")", StringComparison.Ordinal)) ||
+                   (line.StartsWith("*(", StringComparison.Ordinal) && line.EndsWith(")*", StringComparison.Ordinal));
+        }
+
+        private static string StripMarkdownAndUrls(string line)
+        {
+            string s = System.Text.RegularExpressions.Regex.Replace(line, @"`[^`]*`", "");
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\]\([^\)]*\)", "]");
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"https?://\S+|file://\S+", "");
+            return s.Trim();
+        }
+
+        private static string StripMarkdownMarkers(string line)
+        {
+            string s = System.Text.RegularExpressions.Regex.Replace(line, @"\[([^\]]+)\]\([^\)]+\)", "$1");
+            s = s.Replace("**", "").Replace("`", "").Replace("__", "");
+            return s.Trim();
         }
 
         private static void ClassifyStopError(string err, out string kind, out string liveStatus, out string title)

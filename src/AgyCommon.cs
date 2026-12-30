@@ -62,6 +62,7 @@ namespace AgyNotifier
         public bool soundEnabled { get; set; }
         public bool autoLaunch { get; set; }
         public bool autoExpandOnAlert { get; set; }
+        public bool autoExpandOnNotify { get; set; }
         public bool logToolCommands { get; set; }
         public bool notifyToolErrors { get; set; }
         public bool showSessionStart { get; set; }
@@ -88,6 +89,7 @@ namespace AgyNotifier
             soundEnabled = true;
             autoLaunch = true;
             autoExpandOnAlert = true;
+            autoExpandOnNotify = false;
             logToolCommands = false;
             notifyToolErrors = false;
             showSessionStart = true;
