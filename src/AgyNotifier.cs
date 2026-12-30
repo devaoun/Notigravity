@@ -2656,16 +2656,22 @@ namespace AgyNotifier
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            StackPanel titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            titleRow.Children.Add(new Ellipse
+            Grid titleRow = new Grid { VerticalAlignment = VerticalAlignment.Center };
+            titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Ellipse taskDot = new Ellipse
             {
                 Width = 7,
                 Height = 7,
                 Fill = BrushOf(col),
                 Margin = new Thickness(0, 0, 7, 0),
                 VerticalAlignment = VerticalAlignment.Center
-            });
-            titleRow.Children.Add(new TextBlock
+            };
+            titleRow.Children.Add(taskDot);
+
+            TextBlock headlineTxt = new TextBlock
             {
                 Text = !string.IsNullOrEmpty(task.headline) ? task.headline : LabelForStatus(st),
                 Foreground = BrushOf(ColTextPrimary),
@@ -2673,7 +2679,10 @@ namespace AgyNotifier
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
-            });
+            };
+            Grid.SetColumn(headlineTxt, 1);
+            titleRow.Children.Add(headlineTxt);
+
             if (!string.IsNullOrEmpty(proj))
             {
                 Border projPill = new Border
@@ -2684,15 +2693,18 @@ namespace AgyNotifier
                     Background = BrushOf(MediaColor.FromArgb(24, 255, 255, 255)),
                     BorderBrush = BrushOf(MediaColor.FromArgb(28, 255, 255, 255)),
                     BorderThickness = new Thickness(1),
-                    VerticalAlignment = VerticalAlignment.Center
+                    VerticalAlignment = VerticalAlignment.Center,
+                    MaxWidth = 120
                 };
                 projPill.Child = new TextBlock
                 {
                     Text = proj,
                     Foreground = BrushOf(ColTextPrimary),
                     FontSize = 10.5,
-                    FontWeight = FontWeights.Medium
+                    FontWeight = FontWeights.Medium,
+                    TextTrimming = TextTrimming.CharacterEllipsis
                 };
+                Grid.SetColumn(projPill, 2);
                 titleRow.Children.Add(projPill);
             }
             top.Children.Add(titleRow);
@@ -4188,7 +4200,7 @@ namespace AgyNotifier
         private static MediaColor ColorForStatus(string status)
         {
             if (status == "working") return ColWorking;
-            if (status == "waiting") return ColAsk;
+            if (status == "waiting" || status == "paused") return ColAsk;
             if (status == "done") return ColDone;
             if (status == "error") return ColError;
             if (status == "canceled") return ColTextMuted;
@@ -4199,6 +4211,7 @@ namespace AgyNotifier
         {
             if (status == "working") return "กำลังทำงาน";
             if (status == "waiting") return "รอคำตอบ";
+            if (status == "paused") return "หยุดชั่วคราว";
             if (status == "done") return "เสร็จสิ้น";
             if (status == "error") return "มี Error";
             if (status == "canceled") return "ยกเลิกแล้ว";

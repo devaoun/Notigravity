@@ -287,7 +287,7 @@ namespace AgyNotifier
                     {
                         string title = "หยุดทำงาน (ถึงขีดจำกัด)";
                         string msg = reason + (!string.IsNullOrEmpty(lastUserInput) ? " · " + lastUserInput : "");
-                        SaveLiveState("waiting", title, msg, project, agyProjectId, agyChatTitle, model, conversationId, snap);
+                        SaveLiveState("paused", title, msg, project, agyProjectId, agyChatTitle, model, conversationId, snap);
                         Append("Stop", "warning", title, msg, project, agyProjectId, agyChatTitle, "", conversationId, snap, settings.maxHistory);
                         shouldWake = true;
                         shouldAutoLaunch = true;
@@ -1190,12 +1190,13 @@ namespace AgyNotifier
                 lower.IndexOf("too many requests", StringComparison.Ordinal) >= 0 ||
                 lower.IndexOf("resource_exhausted", StringComparison.Ordinal) >= 0 ||
                 lower.IndexOf("resource exhausted", StringComparison.Ordinal) >= 0 ||
+                lower.IndexOf("resourceexhausted", StringComparison.Ordinal) >= 0 ||
                 lower.IndexOf("quota", StringComparison.Ordinal) >= 0 ||
                 ContainsStatusCode(lower, "429"))
             {
                 kind = "warning";
-                liveStatus = "waiting";
-                title = "หยุดชั่วคราว (ติด Rate Limit / โควตา)";
+                liveStatus = "paused";
+                title = "ติด Rate Limit / โควตา";
                 return;
             }
 
@@ -1228,8 +1229,8 @@ namespace AgyNotifier
                 ContainsStatusCode(lower, "504"))
             {
                 kind = "warning";
-                liveStatus = "waiting";
-                title = "หยุดชั่วคราว (Service / เครือข่ายขัดข้อง)";
+                liveStatus = "paused";
+                title = "Service / เน็ตขัดข้อง";
                 return;
             }
 
